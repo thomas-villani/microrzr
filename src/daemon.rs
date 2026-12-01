@@ -1,6 +1,5 @@
 //! The background service: owns the keyboard, renders lighting, runs bindings, serves signals.
 
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -58,13 +57,14 @@ pub fn run(config_path: PathBuf) -> Result<()> {
     let bindings = Bindings::from_config(&cfg, &layout)?;
     let lighting = Lighting::from_config(&cfg, &layout)?;
 
-    if crate::synapse_running() {
+    if crate::win::process_running("RazerAppEngine.exe") {
         eprintln!("warning: Razer Synapse is running; it will fight microrzr over the keyboard.");
     }
 
     let shown_path = config_path.display().to_string();
     let (tx, rx) = mpsc::channel();
-    let shared = Shared::init(bindings, tx.clone());
+    let gestures = crate::gestures::start(tx.clone());
+    let shared = Shared::init(bindings, &layout, tx.clone(), gestures);
     serve_ipc(tx.clone())?;
 
     let engine_shared = shared.clone();
@@ -123,8 +123,6 @@ struct Engine {
     kb: Option<Keyboard>,
     reader_gen: Arc<AtomicU64>,
     last_frame: Option<Frame>,
-    code_cells: HashMap<u8, (usize, usize)>,
-    scan_cells: HashMap<(u16, bool), (usize, usize)>,
 }
 
 impl Engine {
@@ -136,9 +134,6 @@ impl Engine {
         shared: Arc<Shared>,
         tx: Sender<Event>,
     ) -> Self {
-        let code_cells = layout.keys.iter().filter_map(|k| Some((k.code?, (k.row as usize, k.col as usize)))).collect();
-        let scan_cells =
-            layout.keys.iter().filter_map(|k| Some(((k.scan?, k.ext), (k.row as usize, k.col as usize)))).collect();
         let config_mtime = mtime(&config_path);
         Self {
             config_path,
@@ -152,8 +147,6 @@ impl Engine {
             kb: None,
             reader_gen: Arc::new(AtomicU64::new(0)),
             last_frame: None,
-            code_cells,
-            scan_cells,
         }
     }
 
@@ -195,17 +188,18 @@ impl Engine {
     fn handle(&mut self, ev: Event) {
         match ev {
             Event::KeyDown { scan, ext } => {
-                if let Some(&cell) = self.scan_cells.get(&(scan, ext)) {
+                if let Some(cell) = self.shared.cell_of(Input::Scan(scan, ext)) {
                     self.lighting.press(cell);
                 }
             }
             Event::Special { code, down } => {
                 if down {
-                    if let Some(&cell) = self.code_cells.get(&code) {
+                    if let Some(cell) = self.shared.cell_of(Input::Special(code)) {
                         self.lighting.press(cell);
                     }
                 }
             }
+            Event::Feedback { cell, kind } => self.lighting.feedback(cell, kind),
             Event::Signal { name, state, reply } => {
                 let r = self.lighting.set_signal(&name, &state).map_err(|e| format!("{e:#}"));
                 let _ = reply.send(r);
@@ -346,11 +340,14 @@ fn read_special_keys(
         for &code in now.iter().filter(|c| !before.contains(c)) {
             let _ = tx.send(Event::Special { code, down: true });
             if code != FN_CODE {
-                shared.dispatch(Input::Special(code));
+                shared.press(Input::Special(code));
             }
         }
         for &code in before.iter().filter(|c| !now.contains(c)) {
             let _ = tx.send(Event::Special { code, down: false });
+            if code != FN_CODE {
+                shared.release(Input::Special(code));
+            }
         }
     }
 }

@@ -10,6 +10,10 @@ use serde::Deserialize;
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// KEY=VALUE file whose values are available as {env.KEY} (e.g. API tokens).
+    pub env_file: Option<String>,
+    #[serde(default)]
+    pub shells: Shells,
     #[serde(default)]
     pub power: Power,
     #[serde(default)]
@@ -17,9 +21,32 @@ pub struct Config {
     #[serde(default)]
     pub signals: HashMap<String, Signal>,
     #[serde(default)]
-    pub bindings: HashMap<String, Action>,
+    pub macros: HashMap<String, MacroDef>,
+    /// Values are either a single step, or gestures ({ tap, hold, double }).
+    #[serde(default)]
+    pub bindings: HashMap<String, toml::Value>,
     #[serde(default)]
     pub profiles: HashMap<String, Profile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shells {
+    pub pwsh: String,
+    pub bash: String,
+    /// Terminal used for `terminal = true` steps (Windows Terminal).
+    pub terminal: String,
+}
+
+impl Default for Shells {
+    fn default() -> Self {
+        let git_bash = r"C:\Program Files\Git\bin\bash.exe";
+        Self {
+            pwsh: "pwsh".into(),
+            bash: if Path::new(git_bash).exists() { git_bash.into() } else { "bash".into() },
+            terminal: "wt".into(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,18 +176,59 @@ impl OneOrMany {
     }
 }
 
-/// An action as written in the config: exactly one of the action fields must be set.
-#[derive(Debug, Clone, Deserialize)]
+// ------------------------------------------------------------------ macros
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Action {
+pub struct MacroDef {
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub feedback: bool,
+}
+
+/// One macro step. Exactly one of the "kind" fields must be set; the rest are options.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    // kinds
     pub keys: Option<OneOrMany>,
     pub text: Option<String>,
     pub run: Option<String>,
+    pub pwsh: Option<String>,
+    pub bash: Option<String>,
+    pub cmd: Option<String>,
+    /// Alias for `cmd` (hidden).
     pub shell: Option<String>,
     pub media: Option<Media>,
-    pub focus: Option<Box<Focus>>,
+    pub focus: Option<Focus>,
+    #[serde(default, with = "humantime_serde")]
+    pub wait: Option<Duration>,
+    #[serde(rename = "if")]
+    pub if_: Option<Cond>,
+    pub require: Option<Cond>,
+    pub prompt: Option<String>,
+    pub clipboard: Option<String>,
+    #[serde(rename = "macro")]
+    pub macro_: Option<String>,
+
+    // options
+    /// keys: pause between chords
     #[serde(default, with = "humantime_serde")]
     pub delay: Option<Duration>,
+    /// pwsh/bash/cmd: run visibly in a new terminal tab
+    pub terminal: Option<bool>,
+    /// pwsh/bash/cmd: don't wait for the command to finish
+    pub background: Option<bool>,
+    /// if: steps when the condition holds / doesn't
+    pub then: Option<Vec<Step>>,
+    #[serde(rename = "else")]
+    pub else_: Option<Vec<Step>>,
+    /// prompt: variable name, default value, remember last answer
+    pub var: Option<String>,
+    pub default: Option<String>,
+    pub remember: Option<bool>,
+    /// binding-level: light the key while running, then green/red
+    pub feedback: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -179,7 +247,108 @@ pub enum Media {
 pub struct Focus {
     pub exe: String,
     pub run: Option<String>,
-    pub then: Option<Action>,
+}
+
+/// All given checks must pass.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cond {
+    /// focused app's exe name(s)
+    pub focused: Option<OneOrMany>,
+    /// regex on the focused window's title
+    pub title: Option<String>,
+    /// exe name(s), any of which is running
+    pub running: Option<OneOrMany>,
+    /// regex on the clipboard text
+    pub clipboard: Option<String>,
+    pub not: Option<Box<Cond>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum StepRef {
+    /// name of a [macros.*] entry
+    Name(String),
+    Inline(Box<Step>),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gestures {
+    pub tap: Option<StepRef>,
+    pub hold: Option<StepRef>,
+    pub double: Option<StepRef>,
+    #[serde(default, with = "humantime_serde")]
+    pub hold_time: Option<Duration>,
+    #[serde(default, with = "humantime_serde")]
+    pub double_time: Option<Duration>,
+    pub feedback: Option<bool>,
+}
+
+pub enum BindingSpec {
+    Single(Step),
+    Gestures(Gestures),
+}
+
+pub fn parse_binding(v: &toml::Value) -> Result<BindingSpec> {
+    let table = v.as_table().context("a binding must be a table, e.g. { keys = \"Ctrl+T\" }")?;
+    if ["tap", "hold", "double"].iter().any(|k| table.contains_key(*k)) {
+        Ok(BindingSpec::Gestures(v.clone().try_into()?))
+    } else {
+        let step: Step = v.clone().try_into()?;
+        step.validate()?;
+        Ok(BindingSpec::Single(step))
+    }
+}
+
+impl Step {
+    pub fn validate(&self) -> Result<()> {
+        let kinds = [
+            ("keys", self.keys.is_some()),
+            ("text", self.text.is_some()),
+            ("run", self.run.is_some()),
+            ("pwsh", self.pwsh.is_some()),
+            ("bash", self.bash.is_some()),
+            ("cmd", self.cmd.is_some()),
+            ("shell", self.shell.is_some()),
+            ("media", self.media.is_some()),
+            ("focus", self.focus.is_some()),
+            ("wait", self.wait.is_some()),
+            ("if", self.if_.is_some()),
+            ("require", self.require.is_some()),
+            ("prompt", self.prompt.is_some()),
+            ("clipboard", self.clipboard.is_some()),
+            ("macro", self.macro_.is_some()),
+        ];
+        let set: Vec<&str> = kinds.iter().filter(|(_, s)| *s).map(|(k, _)| *k).collect();
+        match set.as_slice() {
+            [_] => {}
+            [] => bail!("a step needs one of: {}", kinds.map(|(k, _)| k).join(", ")),
+            many => bail!("a step can only do one thing, but has: {}", many.join(", ")),
+        }
+        let kind = set[0];
+        let only = |field: &str, present: bool, allowed: &[&str]| -> Result<()> {
+            if present && !allowed.contains(&kind) {
+                bail!("'{field}' only applies to {} steps", allowed.join("/"));
+            }
+            Ok(())
+        };
+        only("delay", self.delay.is_some(), &["keys"])?;
+        only("terminal", self.terminal.is_some(), &["pwsh", "bash", "cmd"])?;
+        only("background", self.background.is_some(), &["pwsh", "bash", "cmd", "shell"])?;
+        only("then", self.then.is_some(), &["if"])?;
+        only("else", self.else_.is_some(), &["if"])?;
+        only("var", self.var.is_some(), &["prompt"])?;
+        only("default", self.default.is_some(), &["prompt"])?;
+        only("remember", self.remember.is_some(), &["prompt"])?;
+        if kind == "prompt" && self.var.is_none() {
+            bail!("a prompt step needs `var = \"name\"`");
+        }
+        for s in self.then.iter().chain(self.else_.iter()).flatten() {
+            s.validate()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -188,7 +357,7 @@ pub struct Profile {
     #[serde(rename = "match")]
     pub matcher: Match,
     #[serde(default)]
-    pub bindings: HashMap<String, Action>,
+    pub bindings: HashMap<String, toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,57 +366,103 @@ pub struct Match {
     pub exe: OneOrMany,
 }
 
-impl Action {
-    pub fn validate(&self) -> Result<()> {
-        let n = [
-            self.keys.is_some(),
-            self.text.is_some(),
-            self.run.is_some(),
-            self.shell.is_some(),
-            self.media.is_some(),
-            self.focus.is_some(),
-        ]
-        .iter()
-        .filter(|b| **b)
-        .count();
-        if n != 1 {
-            bail!("an action needs exactly one of keys/text/run/shell/media/focus");
-        }
-        if let Some(f) = &self.focus {
-            if let Some(t) = &f.then {
-                t.validate()?;
-            }
-        }
-        Ok(())
-    }
-}
-
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        for (k, a) in cfg.bindings.iter().chain(cfg.profiles.values().flat_map(|p| p.bindings.iter())) {
-            a.validate().with_context(|| format!("binding '{k}'"))?;
+        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text)?;
+        for (name, m) in &cfg.macros {
+            for s in &m.steps {
+                s.validate().with_context(|| format!("macro '{name}'"))?;
+            }
         }
         Ok(cfg)
     }
 
     pub fn default_path() -> PathBuf {
-        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("microrzr").join("config.toml")
+        app_dir().join("config.toml")
     }
+
+    /// Values from `env_file` (KEY=VALUE lines; # comments; optional quotes).
+    pub fn env_values(&self) -> Result<HashMap<String, String>> {
+        let Some(path) = &self.env_file else { return Ok(HashMap::new()) };
+        let path = expand_home(path);
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading env_file {}", path.display()))?;
+        Ok(parse_env(&text))
+    }
+}
+
+pub fn app_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("microrzr")
+}
+
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~") {
+        Some(rest) => {
+            let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        None => PathBuf::from(p),
+    }
+}
+
+pub fn parse_env(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("export ").unwrap_or(l).split_once('='))
+        .map(|(k, v)| {
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .or_else(|| v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                .unwrap_or(v);
+            (k.trim().to_string(), v.to_string())
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    pub fn example() -> Config {
+        Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.toml")).unwrap()
+    }
+
     #[test]
     fn example_config_parses() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.toml");
-        let cfg = Config::load(&path).unwrap();
-        assert_eq!(cfg.lighting.layers.len(), 4);
-        assert!(cfg.bindings.contains_key("Fn+M6"));
-        assert_eq!(cfg.profiles["edge"].bindings.len(), 1);
+        let cfg = example();
+        assert!(!cfg.lighting.layers.is_empty());
+        for (k, v) in cfg.bindings.iter().chain(cfg.profiles.values().flat_map(|p| p.bindings.iter())) {
+            parse_binding(v).unwrap_or_else(|e| panic!("binding {k}: {e:#}"));
+        }
+    }
+
+    #[test]
+    fn step_validation() {
+        let bad = |s: &str| {
+            let cfg = format!("[macros.x]\nsteps = [{s}]");
+            Config::parse(&cfg).is_err()
+        };
+        assert!(bad("{ }"));
+        assert!(bad("{ keys = \"A\", text = \"b\" }"));
+        assert!(bad("{ text = \"b\", delay = \"1s\" }"));
+        assert!(bad("{ prompt = \"Name?\" }"));
+        assert!(!bad("{ prompt = \"Name?\", var = \"name\" }"));
+        assert!(!bad("{ if = { focused = \"x.exe\" }, then = [{ text = \"a\" }], else = [{ wait = \"1s\" }] }"));
+    }
+
+    #[test]
+    fn env_file_parsing() {
+        let env = parse_env("# c\nA=1\nexport B = \"two words\"\nC='x=y'\n\n");
+        assert_eq!(env["A"], "1");
+        assert_eq!(env["B"], "two words");
+        assert_eq!(env["C"], "x=y");
     }
 }

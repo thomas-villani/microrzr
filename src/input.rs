@@ -1,9 +1,10 @@
 //! Low-level keyboard/mouse hooks and foreground-app tracking (Windows).
 //!
 //! Runs on the main thread's message loop. Hook callbacks must return fast, so they only
-//! consult shared state, spawn bound actions, and forward key presses to the engine.
+//! consult shared state, hand bound presses to the gesture thread, and forward key
+//! presses to the engine for reactive lighting.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -18,8 +19,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SYSKEYDOWN,
 };
 
-use crate::actions::{self, INJECT_MARKER};
 use crate::bindings::{Bindings, Input, Trigger};
+use crate::gestures::GestureEvent;
+use crate::layout::Layout;
+use crate::win::{self, INJECT_MARKER};
+
+type Cell = (usize, usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedbackKind {
+    Running,
+    Ok,
+    Fail,
+    Clear,
+}
 
 pub enum Event {
     /// A regular key went down (for reactive lighting).
@@ -28,6 +41,8 @@ pub enum Event {
     Special { code: u8, down: bool },
     /// IPC request; the reply carries an error message on failure.
     Signal { name: String, state: String, reply: Sender<Result<(), String>> },
+    /// Macro progress on the key that triggered it.
+    Feedback { cell: Cell, kind: FeedbackKind },
     /// Device reader hit an error (unplugged?).
     DeviceLost,
 }
@@ -37,22 +52,29 @@ pub struct Shared {
     last_input_ms: AtomicU64,
     pub fg_exe: RwLock<String>,
     pub bindings: RwLock<Arc<Bindings>>,
-    pub tx: Mutex<Sender<Event>>,
+    tx: Mutex<Sender<Event>>,
+    gestures: Mutex<Sender<GestureEvent>>,
     swallowed: Mutex<HashSet<u32>>,
+    scan_cells: HashMap<(u16, bool), Cell>,
+    code_cells: HashMap<u8, Cell>,
     start: Instant,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
 impl Shared {
-    pub fn init(bindings: Bindings, tx: Sender<Event>) -> Arc<Shared> {
+    pub fn init(bindings: Bindings, layout: &Layout, tx: Sender<Event>, gestures: Sender<GestureEvent>) -> Arc<Shared> {
+        let cell = |k: &crate::layout::Key| (k.row as usize, k.col as usize);
         let s = Arc::new(Shared {
             fn_held: AtomicBool::new(false),
             last_input_ms: AtomicU64::new(0),
-            fg_exe: RwLock::new(actions::foreground_exe()),
+            fg_exe: RwLock::new(win::foreground_exe()),
             bindings: RwLock::new(Arc::new(bindings)),
             tx: Mutex::new(tx),
+            gestures: Mutex::new(gestures),
             swallowed: Mutex::new(HashSet::new()),
+            scan_cells: layout.keys.iter().filter_map(|k| Some(((k.scan?, k.ext), cell(k)))).collect(),
+            code_cells: layout.keys.iter().filter_map(|k| Some((k.code?, cell(k)))).collect(),
             start: Instant::now(),
         });
         SHARED.set(s.clone()).ok().expect("Shared::init called twice");
@@ -68,20 +90,35 @@ impl Shared {
         (now.saturating_sub(self.last_input_ms.load(Ordering::Relaxed))) as f32 / 1000.0
     }
 
-    /// Look up and run the action bound to `input` (taking Fn state and focused app into account).
-    pub fn dispatch(&self, input: Input) -> bool {
+    pub fn cell_of(&self, input: Input) -> Option<Cell> {
+        match input {
+            Input::Special(c) => self.code_cells.get(&c).copied(),
+            Input::Scan(s, e) => self.scan_cells.get(&(s, e)).copied(),
+            _ => None,
+        }
+    }
+
+    /// A key went down: if it's bound (given Fn state and focused app), hand it to the
+    /// gesture thread and return true so the caller swallows the keystroke.
+    pub fn press(&self, input: Input) -> bool {
         let trigger = Trigger { with_fn: self.fn_held.load(Ordering::Relaxed), input };
         let fg = self.fg_exe.read().unwrap().clone();
-        match self.bindings.read().unwrap().lookup(&trigger, &fg) {
-            Some(act) => {
-                actions::spawn(act);
+        let bindings = self.bindings.read().unwrap().clone();
+        match bindings.lookup(&trigger, &fg) {
+            Some(binding) => {
+                let ev = GestureEvent::Down { input, binding, runtime: bindings.runtime.clone(), cell: self.cell_of(input) };
+                let _ = self.gestures.lock().unwrap().send(ev);
                 true
             }
             None => false,
         }
     }
 
-    fn send(&self, ev: Event) {
+    pub fn release(&self, input: Input) {
+        let _ = self.gestures.lock().unwrap().send(GestureEvent::Up { input });
+    }
+
+    pub fn send(&self, ev: Event) {
         let _ = self.tx.lock().unwrap().send(ev);
     }
 }
@@ -95,20 +132,22 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 s.touch();
             }
             if !ours && (k.flags & LLKHF_INJECTED).0 == 0 {
-                let scan = k.scanCode as u16;
-                let ext = (k.flags & LLKHF_EXTENDED).0 != 0;
+                let input = Input::Scan(k.scanCode as u16, (k.flags & LLKHF_EXTENDED).0 != 0);
                 let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
                 let mut swallowed = s.swallowed.lock().unwrap();
                 if down {
                     if swallowed.contains(&k.vkCode) {
-                        return LRESULT(1); // auto-repeat of a bound key: run once
+                        return LRESULT(1); // auto-repeat of a bound key
                     }
-                    s.send(Event::KeyDown { scan, ext });
-                    if s.dispatch(Input::Scan(scan, ext)) {
+                    if let Input::Scan(scan, ext) = input {
+                        s.send(Event::KeyDown { scan, ext });
+                    }
+                    if s.press(input) {
                         swallowed.insert(k.vkCode);
                         return LRESULT(1);
                     }
                 } else if swallowed.remove(&k.vkCode) {
+                    s.release(input);
                     return LRESULT(1);
                 }
             }
@@ -125,8 +164,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                 s.touch();
                 if wp.0 as u32 == WM_MOUSEWHEEL {
                     let delta = (m.mouseData >> 16) as i16;
-                    let input = if delta > 0 { Input::WheelUp } else { Input::WheelDown };
-                    if s.dispatch(input) {
+                    if s.press(if delta > 0 { Input::WheelUp } else { Input::WheelDown }) {
                         return LRESULT(1);
                     }
                 }
@@ -145,7 +183,7 @@ unsafe extern "system" fn foreground_proc(
     _thread: u32,
     _time: u32,
 ) {
-    if let (Some(s), Some(exe)) = (SHARED.get(), actions::window_exe(hwnd)) {
+    if let (Some(s), Some(exe)) = (SHARED.get(), win::window_exe(hwnd)) {
         *s.fg_exe.write().unwrap() = exe;
     }
 }

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::config::{self, Config, Effect, StyleSpec};
+use crate::input::FeedbackKind;
 use crate::keys;
 use crate::layout::{Layout, parse_color};
 
@@ -47,8 +48,12 @@ pub struct Lighting {
     pressed: HashMap<Cell, Instant>,
     signal_defs: HashMap<String, SignalDef>,
     active: HashMap<String, Active>,
+    feedback: HashMap<Cell, (FeedbackKind, Instant)>,
     epoch: Instant,
 }
+
+const OK_FLASH: f32 = 1.0;
+const FAIL_FLASH: f32 = 2.0;
 
 fn rgb(s: &str) -> Result<Rgb> {
     let c = parse_color(s)?;
@@ -140,6 +145,7 @@ impl Lighting {
             pressed: HashMap::new(),
             signal_defs,
             active: HashMap::new(),
+            feedback: HashMap::new(),
             epoch: Instant::now(),
         })
     }
@@ -151,6 +157,15 @@ impl Lighting {
                 a.cell = def.cell;
                 self.active.insert(name, a);
             }
+        }
+    }
+
+    /// Macro progress on a key: pulse while running, then flash green/red.
+    pub fn feedback(&mut self, cell: Cell, kind: FeedbackKind) {
+        if kind == FeedbackKind::Clear {
+            self.feedback.remove(&cell);
+        } else {
+            self.feedback.insert(cell, (kind, Instant::now()));
         }
     }
 
@@ -250,6 +265,29 @@ impl Lighting {
             };
             animated |= a.style.effect != Effect::Solid || a.style.ttl.is_some();
             px[a.cell.0][a.cell.1] = scale(a.style.color, k * sig_scale);
+        }
+
+        // Feedback is always full brightness: you just pressed the key.
+        self.feedback.retain(|_, (kind, at)| {
+            let age = now.duration_since(*at).as_secs_f32();
+            match kind {
+                FeedbackKind::Ok => age < OK_FLASH,
+                FeedbackKind::Fail => age < FAIL_FLASH,
+                _ => true,
+            }
+        });
+        for (&(r, c), &(kind, at)) in &self.feedback {
+            let age = now.duration_since(at).as_secs_f32();
+            animated = true;
+            px[r][c] = match kind {
+                FeedbackKind::Running => scale([1.0, 1.0, 1.0], 0.25 + 0.75 * (0.5 - 0.5 * (age / 0.8 * TAU).cos())),
+                FeedbackKind::Ok => scale([0.0, 1.0, 0.2], 1.0 - age / OK_FLASH),
+                FeedbackKind::Fail => {
+                    let on = (age % 0.4) < 0.25;
+                    if on { [1.0, 0.0, 0.0] } else { [0.15, 0.0, 0.0] }
+                }
+                FeedbackKind::Clear => px[r][c],
+            };
         }
 
         let frame = px

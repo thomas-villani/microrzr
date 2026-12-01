@@ -1,20 +1,20 @@
-mod actions;
 mod bindings;
 mod config;
 mod daemon;
 mod device;
+mod gestures;
 mod input;
 mod keys;
 mod layout;
 mod lighting;
+mod macros;
+mod prompt;
+mod win;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use clap::{Parser, Subcommand, ValueEnum};
 use hidapi::HidApi;
 
@@ -38,6 +38,11 @@ enum Cmd {
     },
     /// Set a signal on the running daemon, e.g. `signal claude waiting` or `signal git off`
     Signal { name: String, state: String },
+    /// Validate a config file without touching the keyboard
+    Check {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Show firmware version and current device mode
     Info,
     /// Switch device mode (resets on replug)
@@ -65,6 +70,15 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Daemon { config } => return daemon::run(config.unwrap_or_else(config::Config::default_path)),
         Cmd::Signal { name, state } => return daemon::send_signal(&name, &state),
+        Cmd::Check { config } => {
+            let path = config.unwrap_or_else(config::Config::default_path);
+            let cfg = config::Config::load(&path)?;
+            let layout = Layout::blackwidow_v4();
+            let b = bindings::Bindings::from_config(&cfg, &layout)?;
+            lighting::Lighting::from_config(&cfg, &layout)?;
+            println!("{} OK: {} macros, {} lighting layers", path.display(), b.runtime.macros.len(), cfg.lighting.layers.len());
+            return Ok(());
+        }
         _ => {}
     }
     if synapse_running() {
@@ -114,27 +128,11 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Daemon { .. } | Cmd::Signal { .. } => unreachable!("handled above"),
+        Cmd::Daemon { .. } | Cmd::Signal { .. } | Cmd::Check { .. } => unreachable!("handled above"),
     }
     Ok(())
 }
 
-/// Is Razer Synapse (RazerAppEngine.exe) running?
-pub fn synapse_running() -> bool {
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
-        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
-        let mut found = false;
-        while ok {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("RazerAppEngine.exe") {
-                found = true;
-                break;
-            }
-            ok = Process32NextW(snap, &mut entry).is_ok();
-        }
-        let _ = windows::Win32::Foundation::CloseHandle(snap);
-        found
-    }
+fn synapse_running() -> bool {
+    win::process_running("RazerAppEngine.exe")
 }

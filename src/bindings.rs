@@ -1,14 +1,15 @@
-//! Resolves config bindings ("Fn+M6", "M2", "Fn+WheelUp") into triggers -> actions,
-//! with per-app profile overrides.
+//! Resolves config bindings ("Fn+M6", "M2", "Fn+WheelUp") into triggers -> bindings
+//! (tap / hold / double-tap macros), with per-app profile overrides.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::actions::Act;
-use crate::config::{self, Config};
+use crate::config::{self, BindingSpec, Config, StepRef};
 use crate::layout::Layout;
+use crate::macros::{Macro, Runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Input {
@@ -26,31 +27,51 @@ pub struct Trigger {
     pub input: Input,
 }
 
-type Map = HashMap<Trigger, Arc<Act>>;
+#[derive(Debug)]
+pub struct Binding {
+    pub tap: Option<Arc<Macro>>,
+    pub hold: Option<Arc<Macro>>,
+    pub double: Option<Arc<Macro>>,
+    pub hold_time: Duration,
+    pub double_time: Duration,
+    /// Overrides the macro's own `feedback` setting.
+    pub feedback: Option<bool>,
+}
 
-#[derive(Default)]
+impl Binding {
+    /// Plain bindings fire on key-down; gesture bindings wait for release/timeouts.
+    pub fn is_simple(&self) -> bool {
+        self.hold.is_none() && self.double.is_none()
+    }
+}
+
+type Map = HashMap<Trigger, Arc<Binding>>;
+
+/// Everything derived from the config that input handling needs; swapped on reload.
 pub struct Bindings {
     default: Map,
-    /// (lowercased exe names, overrides)
+    /// (normalized exe names, overrides)
     profiles: Vec<(Vec<String>, Map)>,
+    pub runtime: Arc<Runtime>,
 }
 
 pub const FN_CODE: u8 = 0x01;
 
 impl Bindings {
     pub fn from_config(cfg: &Config, layout: &Layout) -> Result<Self> {
-        let default = compile(&cfg.bindings, layout)?;
+        let runtime = Arc::new(Runtime::from_config(cfg)?);
+        let default = compile(&cfg.bindings, layout, &runtime, "bindings")?;
         let mut profiles = Vec::new();
         for (name, p) in &cfg.profiles {
-            let exes = p.matcher.exe.to_vec().iter().map(|e| e.to_ascii_lowercase()).collect();
-            let map = compile(&p.bindings, layout).with_context(|| format!("profile '{name}'"))?;
+            let exes = p.matcher.exe.to_vec().iter().map(|e| crate::win::normalize_exe(e)).collect();
+            let map = compile(&p.bindings, layout, &runtime, name).with_context(|| format!("profile '{name}'"))?;
             profiles.push((exes, map));
         }
-        Ok(Self { default, profiles })
+        Ok(Self { default, profiles, runtime })
     }
 
-    /// Action for `trigger` given the focused app's exe name (lowercase).
-    pub fn lookup(&self, trigger: &Trigger, fg_exe: &str) -> Option<Arc<Act>> {
+    /// Binding for `trigger` given the focused app's exe name (lowercase).
+    pub fn lookup(&self, trigger: &Trigger, fg_exe: &str) -> Option<Arc<Binding>> {
         self.profiles
             .iter()
             .filter(|(exes, _)| exes.iter().any(|e| e == fg_exe))
@@ -60,13 +81,47 @@ impl Bindings {
     }
 }
 
-fn compile(bindings: &HashMap<String, config::Action>, layout: &Layout) -> Result<Map> {
+fn resolve(r: &StepRef, runtime: &Runtime, label: String) -> Result<Arc<Macro>> {
+    match r {
+        StepRef::Name(n) => runtime.macros.get(n).cloned().with_context(|| format!("unknown macro '{n}'")),
+        StepRef::Inline(step) => {
+            step.validate()?;
+            Ok(Arc::new(Macro::compile(&label, std::slice::from_ref(step), false)?))
+        }
+    }
+}
+
+fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &Runtime, scope: &str) -> Result<Map> {
     bindings
         .iter()
-        .map(|(k, a)| {
-            let t = parse_trigger(k, layout).with_context(|| format!("binding '{k}'"))?;
-            let act = Act::compile(a).with_context(|| format!("binding '{k}'"))?;
-            Ok((t, Arc::new(act)))
+        .map(|(k, v)| {
+            let ctx = || format!("binding '{k}'");
+            let t = parse_trigger(k, layout).with_context(ctx)?;
+            let label = |g: &str| format!("{scope}.{k}{g}");
+            let binding = match config::parse_binding(v).with_context(ctx)? {
+                BindingSpec::Single(step) => Binding {
+                    tap: Some(Arc::new(Macro::compile(&label(""), std::slice::from_ref(&step), false).with_context(ctx)?)),
+                    hold: None,
+                    double: None,
+                    hold_time: Duration::ZERO,
+                    double_time: Duration::ZERO,
+                    feedback: step.feedback,
+                },
+                BindingSpec::Gestures(g) => {
+                    let get = |r: &Option<StepRef>, name: &str| {
+                        r.as_ref().map(|r| resolve(r, runtime, label(&format!(".{name}")))).transpose().with_context(ctx)
+                    };
+                    Binding {
+                        tap: get(&g.tap, "tap")?,
+                        hold: get(&g.hold, "hold")?,
+                        double: get(&g.double, "double")?,
+                        hold_time: g.hold_time.unwrap_or(Duration::from_millis(350)),
+                        double_time: g.double_time.unwrap_or(Duration::from_millis(250)),
+                        feedback: g.feedback,
+                    }
+                }
+            };
+            Ok((t, Arc::new(binding)))
         })
         .collect()
 }
@@ -96,6 +151,7 @@ pub fn parse_trigger(s: &str, layout: &Layout) -> Result<Trigger> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macros::Step;
 
     #[test]
     fn triggers() {
@@ -107,15 +163,41 @@ mod tests {
         assert!(parse_trigger("Ctrl+A", &l).is_err());
     }
 
+    fn example() -> Bindings {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.toml");
+        Bindings::from_config(&Config::load(&path).unwrap(), &Layout::blackwidow_v4()).unwrap()
+    }
+
     #[test]
     fn profile_overrides_fall_through() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.toml");
-        let cfg = Config::load(&path).unwrap();
-        let b = Bindings::from_config(&cfg, &Layout::blackwidow_v4()).unwrap();
+        let b = example();
         let m2 = Trigger { with_fn: false, input: Input::Special(0x21) };
         let m3 = Trigger { with_fn: false, input: Input::Special(0x22) };
-        assert!(matches!(*b.lookup(&m2, "msedge.exe").unwrap(), Act::Keys { .. }));
-        assert!(matches!(*b.lookup(&m2, "windowsterminal.exe").unwrap(), Act::Run(_)));
-        assert!(matches!(*b.lookup(&m3, "msedge.exe").unwrap(), Act::Run(_)));
+        let first = |b: Arc<Binding>| b.tap.as_ref().unwrap().steps.first().map(|s| format!("{s:?}")).unwrap();
+        assert!(first(b.lookup(&m2, "msedge.exe").unwrap()).starts_with("Keys"));
+        assert!(first(b.lookup(&m2, "windowsterminal.exe").unwrap()).starts_with("Run"));
+        assert!(first(b.lookup(&m3, "msedge.exe").unwrap()).starts_with("Run"));
+    }
+
+    #[test]
+    fn gestures_compile() {
+        let cfg = Config::parse(
+            r#"
+            [macros.hello]
+            steps = [{ text = "hi" }]
+            [bindings]
+            M5 = { tap = "hello", hold = { keys = "Ctrl+C" }, hold_time = "500ms", feedback = true }
+            "#,
+        )
+        .unwrap();
+        let b = Bindings::from_config(&cfg, &Layout::blackwidow_v4()).unwrap();
+        let m5 = b.lookup(&Trigger { with_fn: false, input: Input::Special(0x24) }, "").unwrap();
+        assert!(!m5.is_simple());
+        assert_eq!(m5.hold_time, Duration::from_millis(500));
+        assert!(matches!(m5.hold.as_ref().unwrap().steps[0], Step::Keys { .. }));
+        assert_eq!(m5.tap.as_ref().unwrap().name, "hello");
+
+        let bad = Config::parse("[bindings]\nM5 = { tap = \"missing\" }").unwrap();
+        assert!(Bindings::from_config(&bad, &Layout::blackwidow_v4()).is_err());
     }
 }
