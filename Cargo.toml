@@ -1,0 +1,16 @@
+[package]
+name = "microrzr"
+version = "0.1.0"
+edition = "2024"
+description = "A tiny, fast replacement for Razer Synapse: lighting, macros and status signals for Razer keyboards"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hidapi = "2"
+humantime-serde = "1.1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2.3"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_System_Environment", "Win32_System_Diagnostics_ToolHelp"] }

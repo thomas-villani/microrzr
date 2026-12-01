@@ -1,0 +1,796 @@
+{
+ "device": "Razer BlackWidow V4 (1532:0287), US ANSI",
+ "matrix": {
+  "rows": 6,
+  "cols": 24
+ },
+ "keys": [
+  {
+   "id": "M6",
+   "row": 0,
+   "col": 1,
+   "code": 37
+  },
+  {
+   "id": "Esc",
+   "row": 0,
+   "col": 2,
+   "scan": 1,
+   "ext": false
+  },
+  {
+   "id": "F1",
+   "row": 0,
+   "col": 4,
+   "scan": 59,
+   "ext": false
+  },
+  {
+   "id": "F2",
+   "row": 0,
+   "col": 5,
+   "scan": 60,
+   "ext": false
+  },
+  {
+   "id": "F3",
+   "row": 0,
+   "col": 6,
+   "scan": 61,
+   "ext": false
+  },
+  {
+   "id": "F4",
+   "row": 0,
+   "col": 7,
+   "scan": 62,
+   "ext": false
+  },
+  {
+   "id": "F5",
+   "row": 0,
+   "col": 8,
+   "scan": 63,
+   "ext": false
+  },
+  {
+   "id": "F6",
+   "row": 0,
+   "col": 9,
+   "scan": 64,
+   "ext": false
+  },
+  {
+   "id": "F7",
+   "row": 0,
+   "col": 10,
+   "scan": 65,
+   "ext": false
+  },
+  {
+   "id": "F8",
+   "row": 0,
+   "col": 11,
+   "scan": 66,
+   "ext": false
+  },
+  {
+   "id": "F9",
+   "row": 0,
+   "col": 12,
+   "scan": 67,
+   "ext": false
+  },
+  {
+   "id": "F10",
+   "row": 0,
+   "col": 13,
+   "scan": 68,
+   "ext": false
+  },
+  {
+   "id": "F11",
+   "row": 0,
+   "col": 14,
+   "scan": 87,
+   "ext": false
+  },
+  {
+   "id": "F12",
+   "row": 0,
+   "col": 15,
+   "scan": 88,
+   "ext": false
+  },
+  {
+   "id": "PrintScreen",
+   "row": 0,
+   "col": 16,
+   "scan": 55,
+   "ext": true
+  },
+  {
+   "id": "ScrollLock",
+   "row": 0,
+   "col": 17,
+   "scan": 70,
+   "ext": false
+  },
+  {
+   "id": "Pause",
+   "row": 0,
+   "col": 18,
+   "scan": 69,
+   "ext": false
+  },
+  {
+   "id": "Prev",
+   "row": 0,
+   "col": 19,
+   "code": 84
+  },
+  {
+   "id": "Play",
+   "row": 0,
+   "col": 20,
+   "code": 85
+  },
+  {
+   "id": "Next",
+   "row": 0,
+   "col": 21,
+   "code": 83
+  },
+  {
+   "id": "Mute",
+   "row": 0,
+   "col": 22,
+   "code": 82
+  },
+  {
+   "id": "M5",
+   "row": 1,
+   "col": 1,
+   "code": 36
+  },
+  {
+   "id": "Grave",
+   "row": 1,
+   "col": 2,
+   "scan": 41,
+   "ext": false
+  },
+  {
+   "id": "1",
+   "row": 1,
+   "col": 3,
+   "scan": 2,
+   "ext": false
+  },
+  {
+   "id": "2",
+   "row": 1,
+   "col": 4,
+   "scan": 3,
+   "ext": false
+  },
+  {
+   "id": "3",
+   "row": 1,
+   "col": 5,
+   "scan": 4,
+   "ext": false
+  },
+  {
+   "id": "4",
+   "row": 1,
+   "col": 6,
+   "scan": 5,
+   "ext": false
+  },
+  {
+   "id": "5",
+   "row": 1,
+   "col": 7,
+   "scan": 6,
+   "ext": false
+  },
+  {
+   "id": "6",
+   "row": 1,
+   "col": 8,
+   "scan": 7,
+   "ext": false
+  },
+  {
+   "id": "7",
+   "row": 1,
+   "col": 9,
+   "scan": 8,
+   "ext": false
+  },
+  {
+   "id": "8",
+   "row": 1,
+   "col": 10,
+   "scan": 9,
+   "ext": false
+  },
+  {
+   "id": "9",
+   "row": 1,
+   "col": 11,
+   "scan": 10,
+   "ext": false
+  },
+  {
+   "id": "0",
+   "row": 1,
+   "col": 12,
+   "scan": 11,
+   "ext": false
+  },
+  {
+   "id": "Minus",
+   "row": 1,
+   "col": 13,
+   "scan": 12,
+   "ext": false
+  },
+  {
+   "id": "Equal",
+   "row": 1,
+   "col": 14,
+   "scan": 13,
+   "ext": false
+  },
+  {
+   "id": "Backspace",
+   "row": 1,
+   "col": 15,
+   "scan": 14,
+   "ext": false
+  },
+  {
+   "id": "Insert",
+   "row": 1,
+   "col": 16,
+   "scan": 82,
+   "ext": true
+  },
+  {
+   "id": "Home",
+   "row": 1,
+   "col": 17,
+   "scan": 71,
+   "ext": true
+  },
+  {
+   "id": "PageUp",
+   "row": 1,
+   "col": 18,
+   "scan": 73,
+   "ext": true
+  },
+  {
+   "id": "NumLock",
+   "row": 1,
+   "col": 19,
+   "scan": 69,
+   "ext": true
+  },
+  {
+   "id": "NumDivide",
+   "row": 1,
+   "col": 20,
+   "scan": 53,
+   "ext": true
+  },
+  {
+   "id": "NumMultiply",
+   "row": 1,
+   "col": 21,
+   "scan": 55,
+   "ext": false
+  },
+  {
+   "id": "NumSubtract",
+   "row": 1,
+   "col": 22,
+   "scan": 74,
+   "ext": false
+  },
+  {
+   "id": "M4",
+   "row": 2,
+   "col": 1,
+   "code": 35
+  },
+  {
+   "id": "Tab",
+   "row": 2,
+   "col": 2,
+   "scan": 15,
+   "ext": false
+  },
+  {
+   "id": "Q",
+   "row": 2,
+   "col": 3,
+   "scan": 16,
+   "ext": false
+  },
+  {
+   "id": "W",
+   "row": 2,
+   "col": 4,
+   "scan": 17,
+   "ext": false
+  },
+  {
+   "id": "E",
+   "row": 2,
+   "col": 5,
+   "scan": 18,
+   "ext": false
+  },
+  {
+   "id": "R",
+   "row": 2,
+   "col": 6,
+   "scan": 19,
+   "ext": false
+  },
+  {
+   "id": "T",
+   "row": 2,
+   "col": 7,
+   "scan": 20,
+   "ext": false
+  },
+  {
+   "id": "Y",
+   "row": 2,
+   "col": 8,
+   "scan": 21,
+   "ext": false
+  },
+  {
+   "id": "U",
+   "row": 2,
+   "col": 9,
+   "scan": 22,
+   "ext": false
+  },
+  {
+   "id": "I",
+   "row": 2,
+   "col": 10,
+   "scan": 23,
+   "ext": false
+  },
+  {
+   "id": "O",
+   "row": 2,
+   "col": 11,
+   "scan": 24,
+   "ext": false
+  },
+  {
+   "id": "P",
+   "row": 2,
+   "col": 12,
+   "scan": 25,
+   "ext": false
+  },
+  {
+   "id": "LeftBracket",
+   "row": 2,
+   "col": 13,
+   "scan": 26,
+   "ext": false
+  },
+  {
+   "id": "RightBracket",
+   "row": 2,
+   "col": 14,
+   "scan": 27,
+   "ext": false
+  },
+  {
+   "id": "Backslash",
+   "row": 2,
+   "col": 15,
+   "scan": 43,
+   "ext": false
+  },
+  {
+   "id": "Delete",
+   "row": 2,
+   "col": 16,
+   "scan": 83,
+   "ext": true
+  },
+  {
+   "id": "End",
+   "row": 2,
+   "col": 17,
+   "scan": 79,
+   "ext": true
+  },
+  {
+   "id": "PageDown",
+   "row": 2,
+   "col": 18,
+   "scan": 81,
+   "ext": true
+  },
+  {
+   "id": "Num7",
+   "row": 2,
+   "col": 19,
+   "scan": 71,
+   "ext": false
+  },
+  {
+   "id": "Num8",
+   "row": 2,
+   "col": 20,
+   "scan": 72,
+   "ext": false
+  },
+  {
+   "id": "Num9",
+   "row": 2,
+   "col": 21,
+   "scan": 73,
+   "ext": false
+  },
+  {
+   "id": "NumAdd",
+   "row": 2,
+   "col": 22,
+   "scan": 78,
+   "ext": false
+  },
+  {
+   "id": "M3",
+   "row": 3,
+   "col": 1,
+   "code": 34
+  },
+  {
+   "id": "CapsLock",
+   "row": 3,
+   "col": 2,
+   "scan": 58,
+   "ext": false
+  },
+  {
+   "id": "A",
+   "row": 3,
+   "col": 3,
+   "scan": 30,
+   "ext": false
+  },
+  {
+   "id": "S",
+   "row": 3,
+   "col": 4,
+   "scan": 31,
+   "ext": false
+  },
+  {
+   "id": "D",
+   "row": 3,
+   "col": 5,
+   "scan": 32,
+   "ext": false
+  },
+  {
+   "id": "F",
+   "row": 3,
+   "col": 6,
+   "scan": 33,
+   "ext": false
+  },
+  {
+   "id": "G",
+   "row": 3,
+   "col": 7,
+   "scan": 34,
+   "ext": false
+  },
+  {
+   "id": "H",
+   "row": 3,
+   "col": 8,
+   "scan": 35,
+   "ext": false
+  },
+  {
+   "id": "J",
+   "row": 3,
+   "col": 9,
+   "scan": 36,
+   "ext": false
+  },
+  {
+   "id": "K",
+   "row": 3,
+   "col": 10,
+   "scan": 37,
+   "ext": false
+  },
+  {
+   "id": "L",
+   "row": 3,
+   "col": 11,
+   "scan": 38,
+   "ext": false
+  },
+  {
+   "id": "Semicolon",
+   "row": 3,
+   "col": 12,
+   "scan": 39,
+   "ext": false
+  },
+  {
+   "id": "Quote",
+   "row": 3,
+   "col": 13,
+   "scan": 40,
+   "ext": false
+  },
+  {
+   "id": "Enter",
+   "row": 3,
+   "col": 15,
+   "scan": 28,
+   "ext": false
+  },
+  {
+   "id": "Num4",
+   "row": 3,
+   "col": 19,
+   "scan": 75,
+   "ext": false
+  },
+  {
+   "id": "Num5",
+   "row": 3,
+   "col": 20,
+   "scan": 76,
+   "ext": false
+  },
+  {
+   "id": "Num6",
+   "row": 3,
+   "col": 21,
+   "scan": 77,
+   "ext": false
+  },
+  {
+   "id": "M2",
+   "row": 4,
+   "col": 1,
+   "code": 33
+  },
+  {
+   "id": "LeftShift",
+   "row": 4,
+   "col": 2,
+   "scan": 42,
+   "ext": false
+  },
+  {
+   "id": "Z",
+   "row": 4,
+   "col": 4,
+   "scan": 44,
+   "ext": false
+  },
+  {
+   "id": "X",
+   "row": 4,
+   "col": 5,
+   "scan": 45,
+   "ext": false
+  },
+  {
+   "id": "C",
+   "row": 4,
+   "col": 6,
+   "scan": 46,
+   "ext": false
+  },
+  {
+   "id": "V",
+   "row": 4,
+   "col": 7,
+   "scan": 47,
+   "ext": false
+  },
+  {
+   "id": "B",
+   "row": 4,
+   "col": 8,
+   "scan": 48,
+   "ext": false
+  },
+  {
+   "id": "N",
+   "row": 4,
+   "col": 9,
+   "scan": 49,
+   "ext": false
+  },
+  {
+   "id": "M",
+   "row": 4,
+   "col": 10,
+   "scan": 50,
+   "ext": false
+  },
+  {
+   "id": "Comma",
+   "row": 4,
+   "col": 11,
+   "scan": 51,
+   "ext": false
+  },
+  {
+   "id": "Period",
+   "row": 4,
+   "col": 12,
+   "scan": 52,
+   "ext": false
+  },
+  {
+   "id": "Slash",
+   "row": 4,
+   "col": 13,
+   "scan": 53,
+   "ext": false
+  },
+  {
+   "id": "RightShift",
+   "row": 4,
+   "col": 15,
+   "scan": 54,
+   "ext": false
+  },
+  {
+   "id": "ArrowUp",
+   "row": 4,
+   "col": 17,
+   "scan": 72,
+   "ext": true
+  },
+  {
+   "id": "Num1",
+   "row": 4,
+   "col": 19,
+   "scan": 79,
+   "ext": false
+  },
+  {
+   "id": "Num2",
+   "row": 4,
+   "col": 20,
+   "scan": 80,
+   "ext": false
+  },
+  {
+   "id": "Num3",
+   "row": 4,
+   "col": 21,
+   "scan": 81,
+   "ext": false
+  },
+  {
+   "id": "NumEnter",
+   "row": 4,
+   "col": 22,
+   "scan": 28,
+   "ext": true
+  },
+  {
+   "id": "M1",
+   "row": 5,
+   "col": 1,
+   "code": 32
+  },
+  {
+   "id": "LeftCtrl",
+   "row": 5,
+   "col": 2,
+   "scan": 29,
+   "ext": false
+  },
+  {
+   "id": "LeftWin",
+   "row": 5,
+   "col": 3,
+   "scan": 91,
+   "ext": true
+  },
+  {
+   "id": "LeftAlt",
+   "row": 5,
+   "col": 4,
+   "scan": 56,
+   "ext": false
+  },
+  {
+   "id": "Space",
+   "row": 5,
+   "col": 8,
+   "scan": 57,
+   "ext": false
+  },
+  {
+   "id": "RightAlt",
+   "row": 5,
+   "col": 12,
+   "scan": 56,
+   "ext": true
+  },
+  {
+   "id": "Fn",
+   "row": 5,
+   "col": 13,
+   "code": 1
+  },
+  {
+   "id": "Menu",
+   "row": 5,
+   "col": 14,
+   "scan": 93,
+   "ext": true
+  },
+  {
+   "id": "RightCtrl",
+   "row": 5,
+   "col": 15,
+   "scan": 29,
+   "ext": true
+  },
+  {
+   "id": "ArrowLeft",
+   "row": 5,
+   "col": 16,
+   "scan": 75,
+   "ext": true
+  },
+  {
+   "id": "ArrowDown",
+   "row": 5,
+   "col": 17,
+   "scan": 80,
+   "ext": true
+  },
+  {
+   "id": "ArrowRight",
+   "row": 5,
+   "col": 18,
+   "scan": 77,
+   "ext": true
+  },
+  {
+   "id": "Num0",
+   "row": 5,
+   "col": 20,
+   "scan": 82,
+   "ext": false
+  },
+  {
+   "id": "NumDecimal",
+   "row": 5,
+   "col": 21,
+   "scan": 83,
+   "ext": false
+  }
+ ]
+}

@@ -1,0 +1,132 @@
+# microrzr config, translated from Synapse/Chroma exports.
+# Lives at %APPDATA%\microrzr\config.toml. Reloaded automatically on save.
+
+[power]
+dim_after = "10m"        # no input for this long -> dim
+dim_brightness = 0.25
+off_after = "15m"        # (Synapse: idle off after 15 min)
+keep_signals = true      # signal keys stay lit while dimmed/off
+
+# ---------------------------------------------------------------------------
+# Lighting: layers are listed bottom to top. Signals (git, Claude, ...) are
+# always drawn above these. Key groups: @letters @numrow @fkeys @numpad
+# @arrows @mods @media @macro @all, or key ids from devices/*.json.
+# ---------------------------------------------------------------------------
+
+[lighting]
+brightness = 1.0
+fps = 30
+
+[[lighting.layer]]           # Chroma "STATIC"
+type = "static"
+groups = [
+  { color = "#00fe88", keys = ["@numrow", "@numpad"] },
+  { color = "#ff8000", keys = ["Tab", "CapsLock", "LeftShift", "RightShift", "NumEnter", "NumDivide", "NumMultiply", "NumSubtract", "NumAdd"] },
+  { color = "#ff00ff", keys = ["@arrows", "LeftCtrl", "LeftAlt", "RightAlt", "RightCtrl", "Minus", "Equal", "Comma", "Period", "Slash", "Semicolon", "Quote", "LeftBracket", "RightBracket", "Backslash"] },
+  { color = "#ffff00", keys = ["Home", "End", "M1", "M5", "M6", "NumLock", "Space"] },
+  { color = "#00ff00", keys = ["@media", "PrintScreen"] },
+  { color = "#00ffff", keys = ["PageUp", "PageDown"] },
+  { color = "#03833a", keys = ["ScrollLock", "Pause"] },
+  { color = "#0704e2", keys = ["LeftWin"] },
+  { color = "#fefdfd", keys = ["Fn"] },
+  { color = "#a3a2a2", keys = ["Menu"] },
+  { color = "#000b7f", keys = ["Insert"] },
+  { color = "#104fd0", keys = ["NumDecimal"] },
+  { color = "#62b5c3", keys = ["M2"] },
+  { color = "#f70300", keys = ["M3"] },
+  { color = "#ea7902", keys = ["M4"] },
+  { color = "#fe0300", keys = ["Esc"] },
+  { color = "#aa0002", keys = ["Delete"] },
+  { color = "#ff0000", keys = ["Backspace"] },
+  { color = "#80ffff", keys = ["Enter"] },
+  { color = "#c56c90", keys = ["Grave"] },
+]
+
+[[lighting.layer]]           # Chroma "WAVE" over the letters
+type = "wave"
+keys = ["@letters"]
+colors = ["#ff0000", "#fff300", "#36ff48", "#62f1ff", "#000cff", "#ff0000"]
+angle = 70                   # degrees; 0 = moves left-to-right
+wavelength = 14              # in key widths
+period = "4s"                # time for one full cycle
+split = true                 # mirror from the center outwards
+
+[[lighting.layer]]           # Chroma "REACTIVE": keys flash white when pressed
+type = "reactive"
+keys = ["@letters", "@numrow", "Grave", "Tab", "CapsLock", "LeftShift", "RightShift", "Enter", "Backspace",
+        "Minus", "Equal", "Comma", "Period", "Slash", "Semicolon", "Quote", "LeftBracket", "RightBracket", "Backslash"]
+color = "#ffffff"
+fade = "1.5s"
+
+[[lighting.layer]]           # Chroma "WAVE" across the F-row
+type = "wave"
+keys = ["@fkeys"]
+colors = ["#ff0000", "#fff300", "#36ff48", "#62f1ff", "#000cff", "#8000ff", "#ff0000"]
+angle = 140
+wavelength = 8
+period = "2.5s"
+
+# ---------------------------------------------------------------------------
+# Signals: named slots that other programs set with
+#   microrzr signal <name> <state>      (`off` clears; any color works ad hoc)
+# A state is a color, or { color, effect = "solid" | "pulse" | "blink", ttl = "30s" }.
+# ---------------------------------------------------------------------------
+
+[signals.claude]
+key = "M6"
+states.working = { color = "#0060ff", effect = "pulse" }
+states.waiting = { color = "#ffa000", effect = "blink" }
+states.done = { color = "#00ff40", ttl = "5m" }
+
+[signals.git]
+key = "F12"
+states.clean = "#00ff40"
+states.dirty = "#ffa000"
+states.conflict = { color = "#ff0000", effect = "blink" }
+
+# ---------------------------------------------------------------------------
+# Bindings. "Fn+<key>" is the old Synapse Hypershift. Actions:
+#   keys = "Ctrl+T" | ["Shift+Home", "Ctrl+C"]   key chords, in order
+#                                                 (optional delay = "100ms" between)
+#   text = "..."                                  type text
+#   run = "micro" | 'C:\x.cmd' | "https://..."    like Win+R (env vars expanded)
+#   shell = "git pull"                            hidden, via cmd /C
+#   media = "play" | "next" | "prev" | "mute" | "volume_up" | "volume_down"
+#   focus = { exe = "x.exe", run = "...", then = { keys = "..." } }
+#       bring the app to the front (running it first if needed), then `then`
+# ---------------------------------------------------------------------------
+
+[bindings]
+Prev = { media = "prev" }
+Play = { media = "play" }
+Next = { media = "next" }
+Mute = { media = "mute" }
+
+M1 = { keys = "F13" }
+M2 = { run = "micro" }                # Synapse "Launch Micro" macro
+M3 = { run = "taskmgr" }
+M4 = { run = 'C:\Users\thoma\keyboard-scripts\term.cmd' }
+M5 = { text = 'llm ask "' }
+
+"Fn+M6" = { focus = { exe = "claude.exe", run = 'shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude' } }
+"Fn+Enter" = { keys = ["Backslash", "Enter"], delay = "100ms" }
+"Fn+C" = { keys = ["Shift+Home", "Ctrl+C", "End"] }        # copy line
+"Fn+Backspace" = { keys = ["Shift+Home", "Delete"] }      # delete line
+"Fn+Home" = { run = '%USERPROFILE%' }
+"Fn+Esc" = { keys = "Win+D" }                             # show desktop
+"Fn+WheelUp" = { keys = "Ctrl+Equal" }                    # zoom in (roller)
+"Fn+WheelDown" = { keys = "Ctrl+Minus" }                  # zoom out
+
+# ---------------------------------------------------------------------------
+# Per-app profiles: override bindings while an app is focused. Anything not
+# overridden falls through to [bindings].
+# ---------------------------------------------------------------------------
+
+[profiles.edge]
+match = { exe = "msedge.exe" }
+bindings.M2 = { keys = "Ctrl+T" }
+
+# [profiles.terminal]
+# match = { exe = "WindowsTerminal.exe" }
+# bindings.Prev = { keys = "Ctrl+Shift+Tab" }
+# bindings.Next = { keys = "Ctrl+Tab" }

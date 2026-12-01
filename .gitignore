@@ -1,0 +1,5 @@
+/target
+# Personal Synapse/Chroma exports (contain device serials and local paths)
+/profiles/
+research/tools/keymap_raw.json
+__pycache__/
