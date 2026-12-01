@@ -18,7 +18,7 @@ use crate::config::{Config, Power};
 use crate::device::{self, Keyboard, Mode};
 use crate::input::{self, Event, Shared};
 use crate::layout::Layout;
-use crate::lighting::{Frame, Lighting};
+use crate::lighting::{Frame, Lighting, View};
 
 pub const IPC_ADDR: &str = "127.0.0.1:47321";
 
@@ -69,7 +69,9 @@ pub fn run(config_path: PathBuf) -> Result<()> {
 
     let engine_shared = shared.clone();
     thread::Builder::new().name("engine".into()).spawn(move || {
+        let cheat_time = cfg.lighting.fn_overlay_time;
         let mut engine = Engine::new(config_path, cfg.power, layout, lighting, engine_shared, tx);
+        engine.cheat_time = cheat_time;
         engine.run(rx);
     })?;
 
@@ -123,7 +125,14 @@ struct Engine {
     kb: Option<Keyboard>,
     reader_gen: Arc<AtomicU64>,
     last_frame: Option<Frame>,
+    /// Fn tap detection for the cheat sheet.
+    fn_down_at: Option<Instant>,
+    fn_combo: bool,
+    cheat_until: Option<Instant>,
+    cheat_time: Duration,
 }
+
+const FN_TAP_MAX: Duration = Duration::from_millis(600);
 
 impl Engine {
     fn new(
@@ -147,6 +156,10 @@ impl Engine {
             kb: None,
             reader_gen: Arc::new(AtomicU64::new(0)),
             last_frame: None,
+            fn_down_at: None,
+            fn_combo: false,
+            cheat_until: None,
+            cheat_time: Duration::from_secs(4),
         }
     }
 
@@ -188,23 +201,39 @@ impl Engine {
     fn handle(&mut self, ev: Event) {
         match ev {
             Event::KeyDown { scan, ext } => {
+                self.any_key();
                 if let Some(cell) = self.shared.cell_of(Input::Scan(scan, ext)) {
                     self.lighting.press(cell);
                 }
             }
+            Event::Special { code, down } if code == FN_CODE => {
+                let now = Instant::now();
+                if down {
+                    self.fn_down_at = Some(now);
+                    self.fn_combo = false;
+                    self.cheat_until = None;
+                } else if let Some(at) = self.fn_down_at.take() {
+                    if !self.fn_combo && now.duration_since(at) <= FN_TAP_MAX {
+                        self.cheat_until = Some(now + self.cheat_time);
+                    }
+                }
+            }
             Event::Special { code, down } => {
                 if down {
+                    self.any_key();
                     if let Some(cell) = self.shared.cell_of(Input::Special(code)) {
                         self.lighting.press(cell);
                     }
                 }
             }
+            Event::FnCombo => self.fn_combo = true,
             Event::Feedback { cell, kind } => self.lighting.feedback(cell, kind),
             Event::Signal { name, state, reply } => {
                 let r = self.lighting.set_signal(&name, &state).map_err(|e| format!("{e:#}"));
                 let _ = reply.send(r);
             }
             Event::DeviceLost => self.disconnect("device lost"),
+            Event::FocusChanged => {} // re-rendered right after any event
         }
     }
 
@@ -233,6 +262,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Any other key: it's a combo if Fn is down, and it dismisses the cheat sheet.
+    fn any_key(&mut self) {
+        if self.fn_down_at.is_some() {
+            self.fn_combo = true;
+        }
+        self.cheat_until = None;
+    }
+
     fn disconnect(&mut self, why: &str) {
         if self.kb.take().is_some() {
             eprintln!("keyboard disconnected: {why}");
@@ -252,7 +289,24 @@ impl Engine {
         } else {
             1.0
         };
-        let (frame, animated) = self.lighting.render(Instant::now(), power, p.keep_signals);
+        let exe = self.shared.fg_exe.read().unwrap().clone();
+        let now = Instant::now();
+        if self.cheat_until.is_some_and(|u| now >= u) {
+            self.cheat_until = None;
+        }
+        let fn_held = self.cheat_until.is_some();
+        let bound: Vec<_> = if self.lighting.wants_bindings(fn_held) {
+            let bindings = self.shared.bindings.read().unwrap().clone();
+            bindings
+                .overlay(&exe, fn_held)
+                .into_iter()
+                .filter_map(|(input, kind)| Some((self.shared.cell_of(input)?, kind)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let view = View { exe: &exe, fn_held, bound: &bound };
+        let (frame, animated) = self.lighting.render(Instant::now(), power, p.keep_signals, &view);
         if let Some(kb) = &self.kb {
             if let Err(e) = send_frame(kb, &frame, self.last_frame.as_ref()) {
                 self.disconnect(&format!("{e:#}"));
@@ -260,7 +314,13 @@ impl Engine {
                 self.last_frame = Some(frame);
             }
         }
-        if animated { Duration::from_millis(33) } else { Duration::from_millis(500) }
+        if animated {
+            Duration::from_millis(33)
+        } else if let Some(u) = self.cheat_until {
+            u.saturating_duration_since(Instant::now()).min(Duration::from_millis(500))
+        } else {
+            Duration::from_millis(500)
+        }
     }
 
     fn maybe_reload(&mut self) {
@@ -280,6 +340,7 @@ impl Engine {
                 let old = std::mem::replace(&mut self.lighting, l);
                 self.lighting.adopt_signals(old);
                 self.power = cfg.power;
+                self.cheat_time = cfg.lighting.fn_overlay_time;
                 self.last_frame = None;
                 println!("config reloaded");
             }

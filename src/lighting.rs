@@ -1,4 +1,4 @@
-//! Layered lighting: config layers (bottom) -> reactive flashes -> signals (top).
+//! Layered lighting: config layers -> app accent/layers -> bound-key overlays -> signals -> feedback.
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::config::{self, Config, Effect, StyleSpec};
+use crate::bindings::BindKind;
 use crate::input::FeedbackKind;
 use crate::keys;
 use crate::layout::{Layout, parse_color};
 
 type Rgb = [f32; 3];
-type Cell = (usize, usize);
+pub type Cell = (usize, usize);
 pub type Frame = Vec<Vec<[u8; 3]>>;
 
 enum Layer {
@@ -50,6 +51,14 @@ pub struct Lighting {
     active: HashMap<String, Active>,
     feedback: HashMap<Cell, (FeedbackKind, Instant)>,
     epoch: Instant,
+    profiles: Vec<ProfileLook>,
+    accent_strength: f32,
+    show_bindings: bool,
+    fn_overlay: bool,
+    fn_dim: f32,
+    /// keys, text, run, shell, media, macro
+    kind_colors: [Rgb; 6],
+    fn_cell: Option<Cell>,
 }
 
 const OK_FLASH: f32 = 1.0;
@@ -92,38 +101,126 @@ fn gradient(colors: &[Rgb], p: f32) -> Rgb {
     lerp(colors[i], colors[i + 1], x - i as f32)
 }
 
+/// A profile's look: accent tint and extra layers while its app is focused.
+struct ProfileLook {
+    exes: Vec<String>,
+    accent: Option<Rgb>,
+    layers: Vec<Layer>,
+}
+
+/// Per-frame context from the input side.
+pub struct View<'a> {
+    pub exe: &'a str,
+    /// Show the Fn cheat sheet (after a lone Fn tap).
+    pub fn_held: bool,
+    /// Keys to highlight: the Fn bindings during the cheat sheet, else the app's own bindings.
+    pub bound: &'a [(Cell, BindKind)],
+}
+
+fn compile_layers(list: &[config::Layer], layout: &Layout, scope: &str) -> Result<Vec<Layer>> {
+    let mut layers = Vec::new();
+    for (i, l) in list.iter().enumerate() {
+        let ctx = || format!("{scope} layer #{}", i + 1);
+        layers.push(match l {
+            config::Layer::Static { groups } => {
+                let mut cells = Vec::new();
+                for g in groups {
+                    let c = rgb(&g.color).with_context(ctx)?;
+                    cells.extend(keys::cells(layout, &g.keys).with_context(ctx)?.into_iter().map(|cell| (cell, c)));
+                }
+                Layer::Static(cells)
+            }
+            config::Layer::Wave { keys: k, colors: c, angle, wavelength, period, split } => Layer::Wave {
+                cells: keys::cells(layout, k).with_context(ctx)?,
+                colors: colors(c).with_context(ctx)?,
+                dir: (angle.to_radians().cos(), angle.to_radians().sin()),
+                wavelength: wavelength.max(0.1),
+                period: period.as_secs_f32().max(0.05),
+                split: *split,
+            },
+            config::Layer::Breathing { keys: k, colors: c, period } => Layer::Breathing {
+                cells: keys::cells(layout, k).with_context(ctx)?,
+                colors: colors(c).with_context(ctx)?,
+                period: period.as_secs_f32().max(0.05),
+            },
+            config::Layer::Reactive { keys: k, color, fade } => Layer::Reactive {
+                cells: keys::cells(layout, k).with_context(ctx)?,
+                color: rgb(color).with_context(ctx)?,
+                fade: fade.as_secs_f32().max(0.01),
+            },
+        });
+    }
+    Ok(layers)
+}
+
+/// Draw layers into `px`; returns whether anything is animating.
+fn draw_layers(
+    layers: &[Layer],
+    px: &mut [Vec<Rgb>],
+    t: f32,
+    now: Instant,
+    pressed: &HashMap<Cell, Instant>,
+    cols: usize,
+) -> bool {
+    let mut animated = false;
+    for layer in layers {
+        match layer {
+            Layer::Static(cells) => {
+                for &((r, c), color) in cells {
+                    px[r][c] = color;
+                }
+            }
+            Layer::Wave { cells, colors, dir, wavelength, period, split } => {
+                animated = true;
+                let center = (cols as f32 - 1.0) / 2.0;
+                for &(r, c) in cells {
+                    let x = if *split { (c as f32 - center).abs() } else { c as f32 };
+                    let pos = x * dir.0 + r as f32 * dir.1;
+                    px[r][c] = gradient(colors, pos / wavelength - t / period);
+                }
+            }
+            Layer::Breathing { cells, colors, period } => {
+                animated = true;
+                let cycle = t / period;
+                let color = colors[(cycle as usize) % colors.len()];
+                let k = 0.5 - 0.5 * (cycle * TAU).cos();
+                for &(r, c) in cells {
+                    px[r][c] = scale(color, k);
+                }
+            }
+            Layer::Reactive { cells, color, fade } => {
+                for &cell in cells {
+                    if let Some(at) = pressed.get(&cell) {
+                        let k = 1.0 - now.duration_since(*at).as_secs_f32() / fade;
+                        if k > 0.0 {
+                            animated = true;
+                            px[cell.0][cell.1] = lerp(px[cell.0][cell.1], *color, k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    animated
+}
+
+fn max_fade(layers: &[Layer]) -> f32 {
+    layers
+        .iter()
+        .filter_map(|l| if let Layer::Reactive { fade, .. } = l { Some(*fade) } else { None })
+        .fold(0.0, f32::max)
+}
+
 impl Lighting {
     pub fn from_config(cfg: &Config, layout: &Layout) -> Result<Self> {
-        let mut layers = Vec::new();
-        for (i, l) in cfg.lighting.layers.iter().enumerate() {
-            let ctx = || format!("lighting layer #{}", i + 1);
-            layers.push(match l {
-                config::Layer::Static { groups } => {
-                    let mut cells = Vec::new();
-                    for g in groups {
-                        let c = rgb(&g.color).with_context(ctx)?;
-                        cells.extend(keys::cells(layout, &g.keys).with_context(ctx)?.into_iter().map(|cell| (cell, c)));
-                    }
-                    Layer::Static(cells)
-                }
-                config::Layer::Wave { keys: k, colors: c, angle, wavelength, period, split } => Layer::Wave {
-                    cells: keys::cells(layout, k).with_context(ctx)?,
-                    colors: colors(c).with_context(ctx)?,
-                    dir: (angle.to_radians().cos(), angle.to_radians().sin()),
-                    wavelength: wavelength.max(0.1),
-                    period: period.as_secs_f32().max(0.05),
-                    split: *split,
-                },
-                config::Layer::Breathing { keys: k, colors: c, period } => Layer::Breathing {
-                    cells: keys::cells(layout, k).with_context(ctx)?,
-                    colors: colors(c).with_context(ctx)?,
-                    period: period.as_secs_f32().max(0.05),
-                },
-                config::Layer::Reactive { keys: k, color, fade } => Layer::Reactive {
-                    cells: keys::cells(layout, k).with_context(ctx)?,
-                    color: rgb(color).with_context(ctx)?,
-                    fade: fade.as_secs_f32().max(0.01),
-                },
+        let layers = compile_layers(&cfg.lighting.layers, layout, "lighting")?;
+        let mut profiles = Vec::new();
+        for (name, p) in &cfg.profiles {
+            let ctx = || format!("profile '{name}'");
+            profiles.push(ProfileLook {
+                exes: p.matcher.exe.to_vec().iter().map(|e| crate::win::normalize_exe(e)).collect(),
+                accent: p.accent.as_deref().map(rgb).transpose().with_context(ctx)?,
+                layers: compile_layers(&p.layers, layout, &format!("profile '{name}'"))?,
             });
         }
         let mut signal_defs = HashMap::new();
@@ -137,11 +234,20 @@ impl Lighting {
                 .collect::<Result<_>>()?;
             signal_defs.insert(name.clone(), SignalDef { cell: (k.row as usize, k.col as usize), states });
         }
+        let bc = &cfg.lighting.binding_colors;
+        let kc = |s: &str| rgb(s).context("lighting.binding_colors");
         Ok(Self {
             rows: layout.matrix.rows as usize,
             cols: layout.matrix.cols as usize,
             brightness: cfg.lighting.brightness.clamp(0.0, 1.0),
             layers,
+            profiles,
+            accent_strength: cfg.lighting.accent_strength.clamp(0.0, 1.0),
+            show_bindings: cfg.lighting.show_bindings,
+            fn_overlay: cfg.lighting.fn_overlay,
+            fn_dim: cfg.lighting.fn_dim.clamp(0.0, 1.0),
+            kind_colors: [kc(&bc.keys)?, kc(&bc.text)?, kc(&bc.run)?, kc(&bc.shell)?, kc(&bc.media)?, kc(&bc.macro_)?],
+            fn_cell: layout.key("Fn").ok().map(|k| (k.row as usize, k.col as usize)),
             pressed: HashMap::new(),
             signal_defs,
             active: HashMap::new(),
@@ -173,6 +279,10 @@ impl Lighting {
         self.pressed.insert(cell, Instant::now());
     }
 
+    pub fn wants_bindings(&self, fn_held: bool) -> bool {
+        if fn_held { self.fn_overlay } else { self.show_bindings }
+    }
+
     /// Set signal `name` to a configured state, an ad-hoc color, or "off".
     pub fn set_signal(&mut self, name: &str, state: &str) -> Result<()> {
         let def = self.signal_defs.get(name).with_context(|| format!("unknown signal '{name}' (define it in [signals])"))?;
@@ -192,65 +302,58 @@ impl Lighting {
         Ok(())
     }
 
+    fn kind_color(&self, k: BindKind) -> Rgb {
+        self.kind_colors[match k {
+            BindKind::Keys => 0,
+            BindKind::Text => 1,
+            BindKind::Run => 2,
+            BindKind::Shell => 3,
+            BindKind::Media => 4,
+            BindKind::Macro => 5,
+        }]
+    }
+
     /// Render a frame. `power` scales the base layers (1 = normal, 0 = off).
-    /// Returns the frame and whether it is animating (needs re-rendering soon).
-    pub fn render(&mut self, now: Instant, power: f32, keep_signals: bool) -> (Frame, bool) {
+    /// Order: base layers -> accent tint -> profile layers -> bound keys / Fn overlay
+    /// -> signals -> macro feedback. Returns the frame and whether it is animating.
+    pub fn render(&mut self, now: Instant, power: f32, keep_signals: bool, view: &View) -> (Frame, bool) {
         let t = now.duration_since(self.epoch).as_secs_f32();
         let mut px = vec![vec![[0.0f32; 3]; self.cols]; self.rows];
         let base = self.brightness * power;
         let mut animated = false;
+        let look = self.profiles.iter().find(|p| p.exes.iter().any(|e| e == view.exe));
 
         if base > 0.0 {
-            for layer in &self.layers {
-                match layer {
-                    Layer::Static(cells) => {
-                        for &((r, c), color) in cells {
-                            px[r][c] = color;
-                        }
-                    }
-                    Layer::Wave { cells, colors, dir, wavelength, period, split } => {
-                        animated = true;
-                        let center = (self.cols as f32 - 1.0) / 2.0;
-                        for &(r, c) in cells {
-                            let x = if *split { (c as f32 - center).abs() } else { c as f32 };
-                            let pos = x * dir.0 + r as f32 * dir.1;
-                            px[r][c] = gradient(colors, pos / wavelength - t / period);
-                        }
-                    }
-                    Layer::Breathing { cells, colors, period } => {
-                        animated = true;
-                        let cycle = t / period;
-                        let color = colors[(cycle as usize) % colors.len()];
-                        let k = 0.5 - 0.5 * (cycle * TAU).cos();
-                        for &(r, c) in cells {
-                            px[r][c] = scale(color, k);
-                        }
-                    }
-                    Layer::Reactive { cells, color, fade } => {
-                        for &cell in cells {
-                            if let Some(at) = self.pressed.get(&cell) {
-                                let k = 1.0 - now.duration_since(*at).as_secs_f32() / fade;
-                                if k > 0.0 {
-                                    animated = true;
-                                    px[cell.0][cell.1] = lerp(px[cell.0][cell.1], *color, k);
-                                }
-                            }
-                        }
-                    }
+            animated |= draw_layers(&self.layers, &mut px, t, now, &self.pressed, self.cols);
+            if let Some(accent) = look.and_then(|l| l.accent) {
+                // Shift hue toward the accent but keep each key's brightness.
+                for p in px.iter_mut().flatten() {
+                    let lum = p[0].max(p[1]).max(p[2]);
+                    *p = lerp(*p, scale(accent, lum), self.accent_strength);
                 }
             }
-            for row in &mut px {
-                for p in row.iter_mut() {
-                    *p = scale(*p, base);
+            if let Some(look) = look {
+                animated |= draw_layers(&look.layers, &mut px, t, now, &self.pressed, self.cols);
+            }
+            if view.fn_held && self.fn_overlay {
+                for p in px.iter_mut().flatten() {
+                    *p = scale(*p, self.fn_dim);
                 }
+                if let Some((r, c)) = self.fn_cell {
+                    px[r][c] = [1.0, 1.0, 1.0];
+                }
+            }
+            if self.wants_bindings(view.fn_held) {
+                for &((r, c), kind) in view.bound {
+                    px[r][c] = self.kind_color(kind);
+                }
+            }
+            for p in px.iter_mut().flatten() {
+                *p = scale(*p, base);
             }
         }
-        let longest_fade = self
-            .layers
-            .iter()
-            .filter_map(|l| if let Layer::Reactive { fade, .. } = l { Some(*fade) } else { None })
-            .fold(0.0, f32::max);
-        self.pressed.retain(|_, at| now.duration_since(*at).as_secs_f32() < longest_fade);
+        let fade = max_fade(&self.layers).max(look.map_or(0.0, |l| max_fade(&l.layers)));
+        self.pressed.retain(|_, at| now.duration_since(*at).as_secs_f32() < fade);
 
         self.active.retain(|_, a| a.style.ttl.is_none_or(|ttl| now.duration_since(a.since) < ttl));
         let sig_scale = if keep_signals { self.brightness.max(0.3) } else { base };
@@ -302,6 +405,8 @@ impl Lighting {
 mod tests {
     use super::*;
 
+    const NO_VIEW: View = View { exe: "", fn_held: false, bound: &[] };
+
     fn example() -> (Lighting, Layout) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.toml");
         let cfg = Config::load(&path).unwrap();
@@ -313,13 +418,13 @@ mod tests {
     fn renders_static_and_signals() {
         let (mut l, layout) = example();
         let esc = layout.key("Esc").unwrap();
-        let (f, animated) = l.render(Instant::now(), 1.0, true);
+        let (f, animated) = l.render(Instant::now(), 1.0, true, &NO_VIEW);
         assert!(animated); // waves
         assert_eq!(f[esc.row as usize][esc.col as usize], [0xfe, 0x03, 0x00]);
 
         l.set_signal("git", "dirty").unwrap();
         let f12 = layout.key("F12").unwrap();
-        let (f, _) = l.render(Instant::now(), 1.0, true);
+        let (f, _) = l.render(Instant::now(), 1.0, true, &NO_VIEW);
         assert_eq!(f[f12.row as usize][f12.col as usize], [0xff, 0xa0, 0x00]);
         assert!(l.set_signal("git", "nonsense").is_err());
         l.set_signal("git", "#0000ff").unwrap();
@@ -330,7 +435,7 @@ mod tests {
     fn power_off_keeps_signals() {
         let (mut l, layout) = example();
         l.set_signal("git", "clean").unwrap();
-        let (f, _) = l.render(Instant::now(), 0.0, true);
+        let (f, _) = l.render(Instant::now(), 0.0, true, &NO_VIEW);
         let esc = layout.key("Esc").unwrap();
         let f12 = layout.key("F12").unwrap();
         assert_eq!(f[esc.row as usize][esc.col as usize], [0, 0, 0]);
@@ -343,5 +448,37 @@ mod tests {
         assert_eq!(gradient(&g, 0.0), [1.0, 0.0, 0.0]);
         assert_eq!(gradient(&g, 0.5), [0.5, 0.0, 0.5]);
         assert_eq!(gradient(&g, 1.25), gradient(&g, 0.25));
+    }
+
+    #[test]
+    fn accent_and_fn_overlay() {
+        let cfg = Config::parse(
+            r##"
+            [lighting]
+            fn_dim = 0.0
+            [[lighting.layer]]
+            type = "static"
+            groups = [{ color = "#ffffff", keys = ["@all"] }]
+            [profiles.edge]
+            match = { exe = "msedge.exe" }
+            accent = "#0000ff"
+            "##,
+        )
+        .unwrap();
+        let layout = Layout::blackwidow_v4();
+        let mut l = Lighting::from_config(&cfg, &layout).unwrap();
+        let a = layout.key("A").unwrap();
+        let (ar, ac) = (a.row as usize, a.col as usize);
+        let fnk = layout.key("Fn").unwrap();
+
+        let (f, _) = l.render(Instant::now(), 1.0, true, &View { exe: "msedge.exe", fn_held: false, bound: &[] });
+        assert_eq!(f[ar][ac], [128, 128, 255]); // white tinted halfway to blue
+
+        let bound = [((ar, ac), BindKind::Shell)];
+        let (f, _) = l.render(Instant::now(), 1.0, true, &View { exe: "notepad.exe", fn_held: true, bound: &bound });
+        assert_eq!(f[ar][ac], [255, 160, 0]); // shell color
+        assert_eq!(f[fnk.row as usize][fnk.col as usize], [255, 255, 255]);
+        let esc = layout.key("Esc").unwrap();
+        assert_eq!(f[esc.row as usize][esc.col as usize], [0, 0, 0]); // dimmed
     }
 }

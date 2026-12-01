@@ -19,6 +19,8 @@ protocol can be added with a layout file — see [Adding a keyboard](#adding-a-k
 - **Gestures** — tap / hold / double-tap per key.
 - **Fn layer** — bind `Fn+<any key>`, including `Fn+WheelUp` on the roller.
 - **Per-app profiles** — bindings that change with the focused app.
+- **Context lighting** — per-app accent tint and layers; keys with app-specific
+  bindings glow by type; tap Fn alone for a cheat sheet of every Fn binding.
 - **Feedback** — a macro's key pulses while it runs, then flashes green or red.
 - **Power saving** — dims and turns off when idle; signals can stay lit.
 - **Hot reload** — save the config and it applies immediately.
@@ -56,8 +58,6 @@ See [`research/NOTES.md`](research/NOTES.md) for the protocol details.
 
 ## Ideas / roadmap
 
-- Context lighting: per-app accents, highlight keys bound in the focused app,
-  Fn-held cheat sheet.
 - Integrations: Claude Code sessions, git + CI status, meeting countdown, mic mute,
   system meters.
 - Pomodoro / focus mode with a progress bar across the number row.

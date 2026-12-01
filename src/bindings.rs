@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::{self, BindingSpec, Config, StepRef};
 use crate::layout::Layout;
-use crate::macros::{Macro, Runtime};
+use crate::macros::{Macro, Runtime, Step};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Input {
@@ -38,10 +38,43 @@ pub struct Binding {
     pub feedback: Option<bool>,
 }
 
+/// What a binding does, for color-coding bound keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindKind {
+    Keys,
+    Text,
+    Run,
+    Shell,
+    Media,
+    Macro,
+}
+
 impl Binding {
     /// Plain bindings fire on key-down; gesture bindings wait for release/timeouts.
     pub fn is_simple(&self) -> bool {
         self.hold.is_none() && self.double.is_none()
+    }
+
+    /// Single-action bindings get that action's kind; gestures and multi-step macros are `Macro`.
+    pub fn kind(&self) -> BindKind {
+        let Some(tap) = self.tap.as_ref().filter(|_| self.is_simple()) else { return BindKind::Macro };
+        let actions: Vec<BindKind> = tap
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Keys { .. } => Some(BindKind::Keys),
+                Step::Text(_) => Some(BindKind::Text),
+                Step::Run(_) | Step::Focus { .. } => Some(BindKind::Run),
+                Step::Shell { .. } => Some(BindKind::Shell),
+                Step::Media(_) => Some(BindKind::Media),
+                Step::Call(_) | Step::Prompt { .. } | Step::Clipboard(_) | Step::If { .. } => Some(BindKind::Macro),
+                Step::Wait(_) | Step::Require(_) => None,
+            })
+            .collect();
+        match actions.as_slice() {
+            [one] => *one,
+            _ => BindKind::Macro,
+        }
     }
 }
 
@@ -68,6 +101,27 @@ impl Bindings {
             profiles.push((exes, map));
         }
         Ok(Self { default, profiles, runtime })
+    }
+
+    /// Keys to highlight in the focused app. With `with_fn`: every Fn binding (profile
+    /// overrides included). Without: only the profile's own (non-Fn) bindings.
+    pub fn overlay(&self, fg_exe: &str, with_fn: bool) -> Vec<(Input, BindKind)> {
+        let mut out: HashMap<Input, BindKind> = HashMap::new();
+        let mut add = |m: &Map| {
+            for (t, b) in m {
+                if t.with_fn == with_fn {
+                    out.insert(t.input, b.kind());
+                }
+            }
+        };
+        if with_fn {
+            add(&self.default);
+        }
+        // Earlier profiles win in lookup(), so apply them last.
+        for (_, m) in self.profiles.iter().filter(|(exes, _)| exes.iter().any(|e| e == fg_exe)).rev() {
+            add(m);
+        }
+        out.into_iter().collect()
     }
 
     /// Binding for `trigger` given the focused app's exe name (lowercase).
@@ -151,7 +205,6 @@ pub fn parse_trigger(s: &str, layout: &Layout) -> Result<Trigger> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macros::Step;
 
     #[test]
     fn triggers() {
@@ -199,5 +252,20 @@ mod tests {
 
         let bad = Config::parse("[bindings]\nM5 = { tap = \"missing\" }").unwrap();
         assert!(Bindings::from_config(&bad, &Layout::blackwidow_v4()).is_err());
+    }
+
+    #[test]
+    fn overlay_and_kinds() {
+        let b = example();
+        // Edge's own bindings: M2 (keys) and M5 (keys) in the example config
+        let edge = b.overlay("msedge.exe", false);
+        assert_eq!(edge.len(), 2);
+        assert!(edge.iter().all(|(_, k)| *k == BindKind::Keys));
+        assert!(b.overlay("notepad.exe", false).is_empty());
+        // Fn layer: defaults (Fn+C, Fn+Backspace, Fn+Esc, wheel, Fn+M6)
+        let fns = b.overlay("notepad.exe", true);
+        assert!(fns.len() >= 5);
+        let m6 = fns.iter().find(|(i, _)| *i == Input::Special(0x25)).unwrap();
+        assert_eq!(m6.1, BindKind::Run); // focus counts as run
     }
 }

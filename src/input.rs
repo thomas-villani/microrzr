@@ -45,6 +45,10 @@ pub enum Event {
     Feedback { cell: Cell, kind: FeedbackKind },
     /// Device reader hit an error (unplugged?).
     DeviceLost,
+    /// The focused app changed (profile lighting may change).
+    FocusChanged,
+    /// Something was used together with Fn (so releasing Fn isn't a lone tap).
+    FnCombo,
 }
 
 pub struct Shared {
@@ -163,6 +167,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             if m.dwExtraInfo != INJECT_MARKER {
                 s.touch();
                 if wp.0 as u32 == WM_MOUSEWHEEL {
+                    if s.fn_held.load(Ordering::Relaxed) {
+                        s.send(Event::FnCombo);
+                    }
                     let delta = (m.mouseData >> 16) as i16;
                     if s.press(if delta > 0 { Input::WheelUp } else { Input::WheelDown }) {
                         return LRESULT(1);
@@ -184,7 +191,12 @@ unsafe extern "system" fn foreground_proc(
     _time: u32,
 ) {
     if let (Some(s), Some(exe)) = (SHARED.get(), win::window_exe(hwnd)) {
-        *s.fg_exe.write().unwrap() = exe;
+        let mut fg = s.fg_exe.write().unwrap();
+        if *fg != exe {
+            *fg = exe;
+            drop(fg);
+            s.send(Event::FocusChanged);
+        }
     }
 }
 

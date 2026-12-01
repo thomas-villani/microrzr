@@ -56,3 +56,11 @@ Report `04 k1 k2 ...` on if=1 vendor collection = list of currently held special
 - `research/tools/razer_cmd.py probe | mode <0|3>` — Razer control protocol.
 - `research/tools/razer_proto.py` — shared protocol helpers (modes, row frames).
 - `research/tools/map_keys.py` — interactive LED-matrix mapper → `research/tools/keymap_raw.json`.
+
+## Firmware Fn overlay
+
+While Fn is physically held, the firmware takes over the LEDs: everything goes dark except
+F9–F12 and Pause (its own Fn functions), and custom frames sent during the hold are not
+shown (tested: a signal key changing color every 1.5 s stayed dark). This happens in driver
+mode too, and Synapse showed the same thing. No command to disable it is known, so
+microrzr shows its Fn cheat sheet after a *lone Fn tap* instead of during the hold.

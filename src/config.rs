@@ -73,11 +73,59 @@ pub struct Lighting {
     pub fps: u32,
     #[serde(rename = "layer")]
     pub layers: Vec<Layer>,
+    /// How strongly a profile's `accent` tints the base layers (0..1).
+    pub accent_strength: f32,
+    /// Light keys that have app-specific bindings in the focused app.
+    pub show_bindings: bool,
+    /// Tap Fn alone to show a cheat sheet: dim everything and light the Fn bindings.
+    /// (Not while Fn is held: the keyboard's firmware owns the lights then.)
+    pub fn_overlay: bool,
+    #[serde(with = "humantime_serde")]
+    pub fn_overlay_time: Duration,
+    /// Brightness of unbound keys during the Fn overlay.
+    pub fn_dim: f32,
+    pub binding_colors: BindingColors,
 }
 
 impl Default for Lighting {
     fn default() -> Self {
-        Self { brightness: 1.0, fps: 30, layers: Vec::new() }
+        Self {
+            brightness: 1.0,
+            fps: 30,
+            layers: Vec::new(),
+            accent_strength: 0.5,
+            show_bindings: true,
+            fn_overlay: true,
+            fn_overlay_time: Duration::from_secs(4),
+            fn_dim: 0.08,
+            binding_colors: BindingColors::default(),
+        }
+    }
+}
+
+/// Colors for bound keys in the overlays, by what the binding does.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BindingColors {
+    pub keys: String,
+    pub text: String,
+    pub run: String,
+    pub shell: String,
+    pub media: String,
+    #[serde(rename = "macro")]
+    pub macro_: String,
+}
+
+impl Default for BindingColors {
+    fn default() -> Self {
+        Self {
+            keys: "#ffffff".into(),
+            text: "#00c8ff".into(),
+            run: "#00ff50".into(),
+            shell: "#ffa000".into(),
+            media: "#ff40ff".into(),
+            macro_: "#a060ff".into(),
+        }
     }
 }
 
@@ -358,6 +406,11 @@ pub struct Profile {
     pub matcher: Match,
     #[serde(default)]
     pub bindings: HashMap<String, toml::Value>,
+    /// Tint the base lighting toward this color while the app is focused.
+    pub accent: Option<String>,
+    /// Extra lighting layers drawn over the base layers while the app is focused.
+    #[serde(default, rename = "layer")]
+    pub layers: Vec<Layer>,
 }
 
 #[derive(Debug, Deserialize)]
