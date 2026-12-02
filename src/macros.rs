@@ -340,6 +340,8 @@ struct Ctx<'a> {
     url: Option<String>,
     vars: HashMap<String, String>,
     depth: usize,
+    /// The trigger's modifiers (see `Binding::mods`).
+    mods: u8,
 }
 
 impl Ctx<'_> {
@@ -437,16 +439,16 @@ fn run_step(step: &Step, ctx: &mut Ctx) -> Result<Outcome> {
                 if i > 0 {
                     thread::sleep(*delay);
                 }
-                win::send_chord(chord);
+                win::send_chord_without(chord, ctx.mods);
             }
         }
-        Step::Text(t) => win::send_text(&ctx.render(t)?),
+        Step::Text(t) => win::send_text(&ctx.render(t)?, ctx.mods),
         Step::Run(r) => win::run(&ctx.render(r)?)?,
         Step::Shell { kind, script, terminal, background } => {
             let env = ctx.shell_env(script)?;
             run_shell(&ctx.rt.shells, *kind, script, &env, *terminal, *background, &ctx.macro_name)?;
         }
-        Step::Media(vk) => win::send_chord(&[*vk]),
+        Step::Media(vk) => win::send_chord_without(&[*vk], ctx.mods),
         Step::Focus { exe, run } => {
             let hwnd = match win::find_window(exe) {
                 Some(h) => h,
@@ -605,7 +607,7 @@ fn run_shell(
 }
 
 /// Run a macro on its own thread, reporting progress as key feedback.
-pub fn spawn(mac: Arc<Macro>, rt: Arc<Runtime>, cell: Option<(usize, usize)>, feedback: bool, tx: Sender<Event>) {
+pub fn spawn(mac: Arc<Macro>, rt: Arc<Runtime>, cell: Option<(usize, usize)>, feedback: bool, mods: u8, tx: Sender<Event>) {
     thread::spawn(move || {
         let fb = |kind| {
             if let (true, Some(cell)) = (feedback, cell) {
@@ -622,6 +624,7 @@ pub fn spawn(mac: Arc<Macro>, rt: Arc<Runtime>, cell: Option<(usize, usize)>, fe
             url: None,
             vars: HashMap::new(),
             depth: 0,
+            mods,
         };
         match run_steps(&mac.steps, &mut ctx) {
             Ok(Outcome::Done) => fb(FeedbackKind::Ok),
@@ -647,6 +650,7 @@ mod tests {
             url: Some("https://a.b/c?d=e".into()),
             vars: HashMap::from([("name".into(), "My Note".into())]),
             depth: 0,
+            mods: 0,
         }
     }
 

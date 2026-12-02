@@ -19,7 +19,8 @@ protocol can be added with a layout file — see [Adding a keyboard](#adding-a-k
 - **Macros** — key chords, typed text, Run-dialog launches, hidden or in-terminal
   PowerShell/Bash/cmd, media keys, focus-or-launch, prompts, conditions, variables.
 - **Gestures** — tap / hold / double-tap per key.
-- **Fn layer** — bind `Fn+<any key>`, including `Fn+WheelUp` on the roller.
+- **Fn layer** — bind `Fn+<any key>`, including `Fn+WheelUp` on the roller. Ctrl, Shift
+  and Alt work too (`Ctrl+WheelUp`), and the mouse wheel isn't mistaken for the roller.
 - **Per-app profiles** — bindings that change with the focused app.
 - **Context lighting** — per-app accent tint and layers; keys with app-specific
   bindings glow by type; tap Fn alone for a cheat sheet of every Fn binding.
@@ -42,8 +43,12 @@ microrzr set M1=amber Esc=red   # quick per-key test (daemon stopped)
 
 The background daemon (`microrzrd.exe`) has no console window. It logs to
 `%APPDATA%\microrzr\microrzr.log` and has a notification-area icon to turn the lighting
-off, edit or reload the config, open the log, and quit. Running `install` again upgrades
+off, edit or reload the config, open the log or the user guide, and quit. Running `install` again upgrades
 in place.
+
+**User guide:** the Markdown pages in [`docs/`](docs/index.md). Release builds render them to
+HTML with MkDocs (run through [uv](https://docs.astral.sh/uv/), nothing to install); open
+them with **Help** in the tray menu.
 
 Config lives at `%APPDATA%\microrzr\config.toml`; start from
 [`examples/config.toml`](examples/config.toml), which documents every option.
@@ -72,7 +77,7 @@ used last: the one you typed into, started, jumped to, or focused (by its termin
 or for renamed tabs, a tab named after its folder). `microrzr status` marks it with `*`.
 `git status` runs there every few seconds (without taking git's index lock): conflict
 (blinking red) > dirty (amber) > ahead, i.e. unpushed commits (purple) > clean (green);
-off outside a repo.
+off outside a repo. Untracked files count as dirty unless `untracked = false`.
 
 ## Security note
 

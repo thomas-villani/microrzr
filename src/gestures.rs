@@ -143,7 +143,7 @@ fn execute(fire: Fire, st: KeyState, tx: &Sender<Event>) {
     };
     if let Some(m) = mac {
         let feedback = st.binding.feedback.unwrap_or(m.feedback);
-        macros::spawn(m.clone(), st.runtime.clone(), st.cell, feedback, tx.clone());
+        macros::spawn(m.clone(), st.runtime.clone(), st.cell, feedback, st.binding.mods, tx.clone());
     }
 }
 
@@ -201,6 +201,7 @@ mod tests {
             hold_time: Duration::from_millis(300),
             double_time: Duration::from_millis(200),
             feedback: None,
+            mods: 0,
         })
     }
 

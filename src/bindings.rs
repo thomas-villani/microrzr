@@ -1,4 +1,4 @@
-//! Resolves config bindings ("Fn+M6", "M2", "Fn+WheelUp") into triggers -> bindings
+//! Resolves config bindings ("Fn+M6", "M2", "Ctrl+WheelUp") into triggers -> bindings
 //! (tap / hold / double-tap macros), with per-app profile overrides.
 
 use std::collections::HashMap;
@@ -24,8 +24,14 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Trigger {
     pub with_fn: bool,
+    /// Held modifiers: CTRL | SHIFT | ALT.
+    pub mods: u8,
     pub input: Input,
 }
+
+pub const CTRL: u8 = 1;
+pub const SHIFT: u8 = 2;
+pub const ALT: u8 = 4;
 
 #[derive(Debug)]
 pub struct Binding {
@@ -36,6 +42,8 @@ pub struct Binding {
     pub double_time: Duration,
     /// Overrides the macro's own `feedback` setting.
     pub feedback: Option<bool>,
+    /// The trigger's modifiers: let go of while the macro sends keys.
+    pub mods: u8,
 }
 
 /// What a binding does, for color-coding bound keys.
@@ -107,6 +115,7 @@ impl Bindings {
                         hold_time: Duration::ZERO,
                         double_time: Duration::ZERO,
                         feedback: Some(true),
+                        mods: 0,
                     })
                 });
             }
@@ -126,7 +135,7 @@ impl Bindings {
         let mut out: HashMap<Input, BindKind> = HashMap::new();
         let mut add = |m: &Map| {
             for (t, b) in m {
-                if t.with_fn == with_fn {
+                if t.with_fn == with_fn && t.mods == 0 {
                     out.insert(t.input, b.kind());
                 }
             }
@@ -141,14 +150,18 @@ impl Bindings {
         out.into_iter().collect()
     }
 
-    /// Binding for `trigger` given the focused app's exe name (lowercase).
+    /// Binding for `trigger` given the focused app's exe name (lowercase). A binding
+    /// without modifiers also fires while some are held, unless there's one for them.
     pub fn lookup(&self, trigger: &Trigger, fg_exe: &str) -> Option<Arc<Binding>> {
-        self.profiles
-            .iter()
-            .filter(|(exes, _)| exes.iter().any(|e| e == fg_exe))
-            .find_map(|(_, m)| m.get(trigger))
-            .or_else(|| self.default.get(trigger))
-            .cloned()
+        let find = |t: &Trigger| {
+            self.profiles
+                .iter()
+                .filter(|(exes, _)| exes.iter().any(|e| e == fg_exe))
+                .find_map(|(_, m)| m.get(t))
+                .or_else(|| self.default.get(t))
+                .cloned()
+        };
+        find(trigger).or_else(|| find(&Trigger { mods: 0, ..*trigger }))
     }
 }
 
@@ -177,6 +190,7 @@ fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &R
                     hold_time: Duration::ZERO,
                     double_time: Duration::ZERO,
                     feedback: step.feedback,
+                    mods: t.mods,
                 },
                 BindingSpec::Gestures(g) => {
                     let get = |r: &Option<StepRef>, name: &str| {
@@ -189,6 +203,7 @@ fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &R
                         hold_time: g.hold_time.unwrap_or(Duration::from_millis(350)),
                         double_time: g.double_time.unwrap_or(Duration::from_millis(250)),
                         feedback: g.feedback,
+                        mods: t.mods,
                     }
                 }
             };
@@ -198,11 +213,18 @@ fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &R
 }
 
 pub fn parse_trigger(s: &str, layout: &Layout) -> Result<Trigger> {
-    let (with_fn, name) = match s.split_once('+') {
-        Some((m, rest)) if m.trim().eq_ignore_ascii_case("fn") => (true, rest.trim()),
-        Some(_) => bail!("only Fn+<key> combinations are supported as triggers"),
-        None => (false, s.trim()),
-    };
+    let (mut with_fn, mut mods) = (false, 0);
+    let mut name = s.trim();
+    while let Some((m, rest)) = name.split_once('+') {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "fn" => with_fn = true,
+            "ctrl" => mods |= CTRL,
+            "shift" => mods |= SHIFT,
+            "alt" => mods |= ALT,
+            m => bail!("'{m}+' isn't supported in triggers (use Fn, Ctrl, Shift or Alt)"),
+        }
+        name = rest.trim();
+    }
     let input = match name.to_ascii_lowercase().as_str() {
         "wheelup" => Input::WheelUp,
         "wheeldown" => Input::WheelDown,
@@ -216,7 +238,7 @@ pub fn parse_trigger(s: &str, layout: &Layout) -> Result<Trigger> {
             }
         }
     };
-    Ok(Trigger { with_fn, input })
+    Ok(Trigger { with_fn, mods, input })
 }
 
 #[cfg(test)]
@@ -226,11 +248,34 @@ mod tests {
     #[test]
     fn triggers() {
         let l = Layout::blackwidow_v4();
-        assert_eq!(parse_trigger("Fn+M6", &l).unwrap(), Trigger { with_fn: true, input: Input::Special(0x25) });
-        assert_eq!(parse_trigger("M1", &l).unwrap(), Trigger { with_fn: false, input: Input::Special(0x20) });
-        assert_eq!(parse_trigger("Fn+Enter", &l).unwrap(), Trigger { with_fn: true, input: Input::Scan(0x1C, false) });
-        assert_eq!(parse_trigger("Fn+WheelUp", &l).unwrap(), Trigger { with_fn: true, input: Input::WheelUp });
-        assert!(parse_trigger("Ctrl+A", &l).is_err());
+        assert_eq!(parse_trigger("Fn+M6", &l).unwrap(), Trigger { with_fn: true, mods: 0, input: Input::Special(0x25) });
+        assert_eq!(parse_trigger("M1", &l).unwrap(), Trigger { with_fn: false, mods: 0, input: Input::Special(0x20) });
+        assert_eq!(parse_trigger("Fn+Enter", &l).unwrap(), Trigger { with_fn: true, mods: 0, input: Input::Scan(0x1C, false) });
+        assert_eq!(parse_trigger("Fn+WheelUp", &l).unwrap(), Trigger { with_fn: true, mods: 0, input: Input::WheelUp });
+        assert_eq!(parse_trigger("Ctrl+WheelUp", &l).unwrap(), Trigger { with_fn: false, mods: CTRL, input: Input::WheelUp });
+        assert_eq!(parse_trigger("Ctrl+Fn+M6", &l).unwrap(), Trigger { with_fn: true, mods: CTRL, input: Input::Special(0x25) });
+        assert!(parse_trigger("Win+A", &l).is_err());
+    }
+
+    #[test]
+    fn modifiers() {
+        let cfg = Config::parse(
+            r#"
+            [bindings]
+            M1 = { keys = "F13" }
+            "Ctrl+M1" = { keys = "F14" }
+            M2 = { keys = "F15" }
+            "Ctrl+M3" = { keys = "F16" }
+            "#,
+        )
+        .unwrap();
+        let b = Bindings::from_config(&cfg, &Layout::blackwidow_v4()).unwrap();
+        let mods = |mods, code| b.lookup(&Trigger { with_fn: false, mods, input: Input::Special(code) }, "").map(|b| b.mods);
+        assert_eq!(mods(CTRL, 0x20), Some(CTRL));
+        assert_eq!(mods(0, 0x20), Some(0));
+        assert_eq!(mods(CTRL | SHIFT, 0x20), Some(0), "only exact combinations match");
+        assert_eq!(mods(CTRL, 0x21), Some(0), "falls back to the plain binding");
+        assert_eq!(mods(0, 0x22), None);
     }
 
     fn example() -> Bindings {
@@ -241,8 +286,8 @@ mod tests {
     #[test]
     fn profile_overrides_fall_through() {
         let b = example();
-        let m2 = Trigger { with_fn: false, input: Input::Special(0x21) };
-        let m3 = Trigger { with_fn: false, input: Input::Special(0x22) };
+        let m2 = Trigger { with_fn: false, mods: 0, input: Input::Special(0x21) };
+        let m3 = Trigger { with_fn: false, mods: 0, input: Input::Special(0x22) };
         let first = |b: Arc<Binding>| b.tap.as_ref().unwrap().steps.first().map(|s| format!("{s:?}")).unwrap();
         assert!(first(b.lookup(&m2, "msedge.exe").unwrap()).starts_with("Keys"));
         assert!(first(b.lookup(&m2, "windowsterminal.exe").unwrap()).starts_with("Run"));
@@ -261,7 +306,7 @@ mod tests {
         )
         .unwrap();
         let b = Bindings::from_config(&cfg, &Layout::blackwidow_v4()).unwrap();
-        let m5 = b.lookup(&Trigger { with_fn: false, input: Input::Special(0x24) }, "").unwrap();
+        let m5 = b.lookup(&Trigger { with_fn: false, mods: 0, input: Input::Special(0x24) }, "").unwrap();
         assert!(!m5.is_simple());
         assert_eq!(m5.hold_time, Duration::from_millis(500));
         assert!(matches!(m5.hold.as_ref().unwrap().steps[0], Step::Keys { .. }));

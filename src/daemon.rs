@@ -427,6 +427,7 @@ impl Engine {
             self.git_signal = cfg.git.signal.clone();
         }
         let ms = if self.git_signal.is_some() { cfg.git.interval.as_millis().max(500) as u64 } else { 0 };
+        self.shared.git_untracked.store(cfg.git.untracked, Ordering::Relaxed);
         self.shared.git_interval_ms.store(ms, Ordering::Relaxed);
     }
 

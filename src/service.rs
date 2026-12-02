@@ -139,6 +139,42 @@ fn delete_run_entry() -> Result<bool> {
     Ok(true)
 }
 
+/// The user guide's start page next to this executable, if it was built.
+pub fn guide() -> Option<PathBuf> {
+    let page = std::env::current_exe().ok()?.with_file_name("docs").join("index.html");
+    page.exists().then_some(page)
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Replace the installed user guide with the one next to this executable.
+fn install_guide(dir: &Path) -> Result<()> {
+    let Some(src) = guide().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+        println!("No user guide to install (it wasn't built).");
+        return Ok(());
+    };
+    let dst = dir.join("docs");
+    if src != dst {
+        if dst.exists() {
+            std::fs::remove_dir_all(&dst)?; // pages that no longer exist
+        }
+        copy_dir(&src, &dst)?;
+    }
+    Ok(())
+}
+
 /// Copy the binaries to the install dir, start at login, and (re)start the daemon.
 /// Running it again upgrades in place.
 pub fn install() -> Result<()> {
@@ -154,6 +190,9 @@ pub fn install() -> Result<()> {
         if src != dst {
             std::fs::copy(&src, &dst).with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
         }
+    }
+    if let Err(e) = install_guide(&dir) {
+        println!("Couldn't install the user guide: {e:#}");
     }
     let daemon_exe = dir.join(DAEMON_EXE);
     set_run_entry(&format!("\"{}\"", daemon_exe.display()))?;

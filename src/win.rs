@@ -19,8 +19,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, SetFocus, VIRTUAL_KEY,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW, SendInput,
+    SetFocus, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -29,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
+use crate::bindings::{ALT, CTRL, SHIFT};
 use crate::keys;
 
 /// Marks input we synthesize so our own hooks ignore it.
@@ -46,29 +48,77 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-pub fn send_chord(chord: &[u16]) {
-    let ev = |vk: u16, up: bool| {
-        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-        let mut flags = KEYBD_EVENT_FLAGS(0);
-        if keys::is_extended(vk) {
-            flags |= KEYEVENTF_EXTENDEDKEY;
-        }
-        if up {
-            flags |= KEYEVENTF_KEYUP;
-        }
-        key_input(vk, scan, flags)
-    };
-    let inputs: Vec<INPUT> =
-        chord.iter().map(|&vk| ev(vk, false)).chain(chord.iter().rev().map(|&vk| ev(vk, true))).collect();
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+fn vk_input(vk: u16, up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if keys::is_extended(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    key_input(vk, scan, flags)
 }
 
-pub fn send_text(text: &str) {
-    let inputs: Vec<INPUT> = text
-        .encode_utf16()
-        .flat_map(|u| [key_input(0, u, KEYEVENTF_UNICODE), key_input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+fn key_down(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
+
+/// Modifiers held right now: CTRL | SHIFT | ALT.
+pub fn held_mods() -> u8 {
+    [(0x11, CTRL), (0x10, SHIFT), (0x12, ALT)].iter().filter(|(vk, _)| key_down(*vk)).map(|(_, m)| m).sum()
+}
+
+/// Send `inputs` as if the held modifiers in `mods` weren't: they go up first and back
+/// down afterwards, in one batch so nothing gets in between.
+fn send_without(mods: u8, inputs: Vec<INPUT>) {
+    let held: Vec<u16> = [(CTRL, [0xA2, 0xA3]), (SHIFT, [0xA0, 0xA1]), (ALT, [0xA4, 0xA5])]
+        .into_iter()
+        .filter(|(m, _)| mods & m != 0)
+        .flat_map(|(_, vks)| vks)
+        .filter(|&vk| key_down(vk))
         .collect();
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let mut all = Vec::with_capacity(inputs.len() + held.len() * 2 + 2);
+    if mods & ALT != 0 && !held.is_empty() {
+        // An unassigned key, so letting go of Alt doesn't open the app's menu.
+        all.extend([vk_input(0xE8, false), vk_input(0xE8, true)]);
+    }
+    all.extend(held.iter().map(|&vk| vk_input(vk, true)));
+    all.extend(inputs);
+    all.extend(held.iter().map(|&vk| vk_input(vk, false)));
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+
+pub fn send_chord(chord: &[u16]) {
+    send_chord_without(chord, 0);
+}
+
+pub fn send_chord_without(chord: &[u16], mods: u8) {
+    let keys = chord.iter().map(|&vk| vk_input(vk, false)).chain(chord.iter().rev().map(|&vk| vk_input(vk, true)));
+    send_without(mods, keys.collect());
+}
+
+pub fn send_text(text: &str, mods: u8) {
+    let keys = text
+        .encode_utf16()
+        .flat_map(|u| [key_input(0, u, KEYEVENTF_UNICODE), key_input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]);
+    send_without(mods, keys.collect());
+}
+
+/// Scroll the mouse wheel (120 per notch).
+pub fn send_wheel(delta: i16) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                mouseData: delta as i32 as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                dwExtraInfo: INJECT_MARKER,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
 }
 
 // ---------------------------------------------------------------- run (Win+R semantics)

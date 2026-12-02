@@ -1,0 +1,65 @@
+# The user guide. `cargo build --release` renders it to target/release/docs (see build.rs);
+# preview while writing with:
+#   uvx --from mkdocs --with-requirements docs/requirements.txt mkdocs serve
+site_name: microrzr
+site_description: User guide for microrzr, a small replacement for Razer Synapse
+docs_dir: docs
+site_dir: target/docs
+exclude_docs: requirements.txt
+
+theme:
+  name: material
+  font: false # no web fonts: the guide is opened from disk
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: green
+      toggle: { icon: material/weather-night, name: Dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: green
+      toggle: { icon: material/weather-sunny, name: Light mode }
+  features:
+    - content.code.copy
+    - navigation.indexes
+    - navigation.top
+    - search.highlight
+    - toc.follow
+
+plugins:
+  - search
+  - offline # search that works from file:// and no directory URLs
+
+extra:
+  polyfills:
+    - assets/iframe-worker.js # for search; otherwise the offline plugin loads it from unpkg.com
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.snippets:
+      base_path: [.]
+      check_paths: true
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Keys and the roller: keys.md
+  - Macros: macros.md
+  - App profiles: profiles.md
+  - Lighting: lighting.md
+  - Signals: signals.md
+  - Claude Code and git: sessions.md
+  - Command line: cli.md
+  - Config reference: reference.md
+  - Example config: example.md
+  - Troubleshooting: troubleshooting.md
+
+validation:
+  anchors: warn

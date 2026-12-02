@@ -73,6 +73,7 @@ states.conflict = { color = "#ff0000", effect = "blink" }
 [git]                        # F12 follows the repo of the Claude Code session you used last
 signal = "git"               # conflict > dirty > ahead > clean; off outside a repo
 interval = "3s"
+# untracked = false          # don't count untracked files as dirty
 
 # ---------------------------------------------------------------------------
 # Claude Code sessions: each session gets a slot key showing
@@ -130,7 +131,8 @@ steps = [
 
 # ---------------------------------------------------------------------------
 # Bindings: a single step, or gestures { tap, hold, double } naming macros or
-# inline steps. "Fn+<key>" binds the Fn layer; WheelUp/WheelDown is the roller.
+# inline steps. "Fn+<key>" binds the Fn layer; WheelUp/WheelDown is the roller (your
+# mouse wheel is left alone). Ctrl, Shift and Alt work too: "Ctrl+M1", "Ctrl+Fn+F5".
 # Optional: hold_time (350ms), double_time (250ms), feedback = true.
 # ---------------------------------------------------------------------------
 
@@ -152,6 +154,8 @@ M5 = { tap = "terminal-only", double = "git-status" }
 "Fn+Esc" = { keys = "Win+D" }                             # show desktop
 "Fn+WheelUp" = { keys = "Ctrl+Equal" }                    # zoom in with the roller
 "Fn+WheelDown" = { keys = "Ctrl+Minus" }
+"Ctrl+WheelUp" = { media = "volume_up" }                  # volume with Ctrl+roller
+"Ctrl+WheelDown" = { media = "volume_down" }
 
 # ---------------------------------------------------------------------------
 # Per-app profiles: override bindings while an app is focused. Anything not

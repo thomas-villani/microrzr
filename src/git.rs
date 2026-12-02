@@ -42,10 +42,11 @@ pub fn parse(out: &str) -> &'static str {
 }
 
 /// The state of the repo containing `dir`, or None if it isn't in one.
-pub fn status(dir: &str) -> Option<&'static str> {
+pub fn status(dir: &str, untracked: bool) -> Option<&'static str> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = Command::new("git")
         .args(["-C", dir, "status", "--porcelain=v2", "--branch"])
+        .arg(if untracked { "--untracked-files=normal" } else { "--untracked-files=no" })
         // Never take the index lock in the background (it would fail your own git commands).
         .env("GIT_OPTIONAL_LOCKS", "0")
         .creation_flags(CREATE_NO_WINDOW)
@@ -76,7 +77,8 @@ pub fn start(shared: Arc<Shared>) {
                     continue;
                 }
                 next = Instant::now() + Duration::from_millis(interval);
-                let state = dir.as_deref().and_then(status);
+                let untracked = shared.git_untracked.load(Ordering::Relaxed);
+                let state = dir.as_deref().and_then(|d| status(d, untracked));
                 if (dir.as_ref(), state) != (last.0.as_ref(), last.1) {
                     if state != last.1 {
                         shared.send(Event::Git(state));

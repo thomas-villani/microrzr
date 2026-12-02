@@ -30,7 +30,8 @@ const ID_LIGHTS: usize = 1;
 const ID_EDIT: usize = 2;
 const ID_RELOAD: usize = 3;
 const ID_LOG: usize = 4;
-const ID_QUIT: usize = 5;
+const ID_HELP: usize = 5;
+const ID_QUIT: usize = 6;
 
 struct Tray {
     config: PathBuf,
@@ -142,6 +143,8 @@ fn show_menu(hwnd: HWND) {
         item(MF_STRING, ID_EDIT, "Edit config");
         item(MF_STRING, ID_RELOAD, "Reload config");
         item(MF_STRING, ID_LOG, "Open log");
+        let guide = if crate::service::guide().is_some() { MF_STRING } else { MF_STRING | MF_GRAYED };
+        item(guide, ID_HELP, "Help");
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         item(MF_STRING, ID_QUIT, "Quit");
 
@@ -199,6 +202,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 ID_RELOAD => send(Event::Reload),
                 ID_LOG => open(&crate::log::path()),
+                ID_HELP => {
+                    if let Some(page) = crate::service::guide() {
+                        open(&page);
+                    }
+                }
                 ID_QUIT => quit(),
                 _ => {}
             }

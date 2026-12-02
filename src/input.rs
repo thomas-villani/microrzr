@@ -15,7 +15,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-    LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SYSKEYDOWN,
 };
 
@@ -73,6 +73,8 @@ pub struct Shared {
     pub lights_off: AtomicBool,
     /// How often to check the current repo's git status (0: not configured).
     pub git_interval_ms: AtomicU64,
+    /// Untracked files count as dirty.
+    pub git_untracked: AtomicBool,
     tx: Mutex<Sender<Event>>,
     gestures: Mutex<Sender<GestureEvent>>,
     swallowed: Mutex<HashSet<u32>>,
@@ -106,6 +108,7 @@ impl Shared {
             connected: AtomicBool::new(false),
             lights_off: AtomicBool::new(false),
             git_interval_ms: AtomicU64::new(0),
+            git_untracked: AtomicBool::new(true),
             tx: Mutex::new(tx),
             gestures: Mutex::new(gestures),
             swallowed: Mutex::new(HashSet::new()),
@@ -134,20 +137,23 @@ impl Shared {
         }
     }
 
-    /// A key went down: if it's bound (given Fn state and focused app), hand it to the
-    /// gesture thread and return true so the caller swallows the keystroke.
-    pub fn press(&self, input: Input) -> bool {
-        let trigger = Trigger { with_fn: self.fn_held.load(Ordering::Relaxed), input };
+    /// What pressing `input` would do right now (given Fn, modifiers and focused app).
+    pub fn bound(&self, input: Input) -> Option<GestureEvent> {
+        let trigger = Trigger { with_fn: self.fn_held.load(Ordering::Relaxed), mods: win::held_mods(), input };
         let fg = self.fg_exe.read().unwrap().clone();
         let bindings = self.bindings.read().unwrap().clone();
-        match bindings.lookup(&trigger, &fg) {
-            Some(binding) => {
-                let ev = GestureEvent::Down { input, binding, runtime: bindings.runtime.clone(), cell: self.cell_of(input) };
-                let _ = self.gestures.lock().unwrap().send(ev);
-                true
-            }
-            None => false,
-        }
+        let binding = bindings.lookup(&trigger, &fg)?;
+        Some(GestureEvent::Down { input, binding, runtime: bindings.runtime.clone(), cell: self.cell_of(input) })
+    }
+
+    pub fn gesture(&self, ev: GestureEvent) {
+        let _ = self.gestures.lock().unwrap().send(ev);
+    }
+
+    /// A key went down: if it's bound, hand it to the gesture thread and return true so
+    /// the caller swallows the keystroke.
+    pub fn press(&self, input: Input) -> bool {
+        self.bound(input).map(|ev| self.gesture(ev)).is_some()
     }
 
     pub fn release(&self, input: Input) {
@@ -198,12 +204,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
             let m = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
             if m.dwExtraInfo != INJECT_MARKER {
                 s.touch();
-                if wp.0 as u32 == WM_MOUSEWHEEL {
+                if wp.0 as u32 == WM_MOUSEWHEEL && m.flags & LLMHF_INJECTED == 0 {
                     if s.fn_held.load(Ordering::Relaxed) {
                         s.send(Event::FnCombo);
                     }
                     let delta = (m.mouseData >> 16) as i16;
-                    if s.press(if delta > 0 { Input::WheelUp } else { Input::WheelDown }) {
+                    let bound = s.bound(if delta > 0 { Input::WheelUp } else { Input::WheelDown });
+                    if crate::wheel::hooked(delta, bound) {
                         return LRESULT(1);
                     }
                 }
@@ -237,6 +244,7 @@ pub fn run_message_loop() -> anyhow::Result<()> {
     unsafe {
         let module = GetModuleHandleW(None)?;
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module.into()), 0)?;
+        crate::wheel::start(module.into());
         SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module.into()), 0)?;
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,

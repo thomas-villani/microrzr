@@ -21,4 +21,5 @@ pub mod prompt;
 pub mod service;
 pub mod terminal;
 pub mod tray;
+pub mod wheel;
 pub mod win;

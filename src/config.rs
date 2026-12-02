@@ -42,11 +42,13 @@ pub struct Git {
     /// How often to run `git status`.
     #[serde(with = "humantime_serde")]
     pub interval: Duration,
+    /// Untracked files count as dirty.
+    pub untracked: bool,
 }
 
 impl Default for Git {
     fn default() -> Self {
-        Self { signal: None, interval: Duration::from_secs(3) }
+        Self { signal: None, interval: Duration::from_secs(3), untracked: true }
     }
 }
 
@@ -559,6 +561,42 @@ mod tests {
         for (k, v) in cfg.bindings.iter().chain(cfg.profiles.values().flat_map(|p| p.bindings.iter())) {
             parse_binding(v).unwrap_or_else(|e| panic!("binding {k}: {e:#}"));
         }
+    }
+
+    /// Every TOML block in the user guide is a config that loads.
+    #[test]
+    fn docs_examples_load() {
+        let layout = crate::layout::Layout::blackwidow_v4();
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(docs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "md") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut lines = text.lines();
+            while let Some(line) = lines.next() {
+                if line.trim() != "```toml" {
+                    continue;
+                }
+                let block: Vec<&str> = lines.by_ref().take_while(|l| l.trim() != "```").collect();
+                let block = block.join("\n");
+                if block.contains("--8<--") {
+                    continue; // includes examples/config.toml, tested above
+                }
+                let load = || -> Result<()> {
+                    let mut cfg = Config::parse(&block)?;
+                    cfg.env_file = None;
+                    crate::bindings::Bindings::from_config(&cfg, &layout)?;
+                    crate::lighting::Lighting::from_config(&cfg, &layout)?;
+                    Ok(())
+                };
+                load().unwrap_or_else(|e| panic!("{}: {e:#}\n{block}", path.display()));
+                checked += 1;
+            }
+        }
+        assert!(checked >= 15, "only found {checked} examples");
     }
 
     #[test]
