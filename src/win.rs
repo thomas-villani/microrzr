@@ -14,7 +14,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, GetExitCodeProcess, OpenMutexW, OpenProcess,
+    SYNCHRONIZATION_SYNCHRONIZE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -23,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW,
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GW_OWNER, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -230,6 +231,84 @@ pub fn process_running(exe: &str) -> bool {
         }
         let _ = CloseHandle(snap);
         found
+    }
+}
+
+/// pid -> (parent pid, exe name) for every process.
+fn process_table() -> std::collections::HashMap<u32, (u32, String)> {
+    let mut out = std::collections::HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+        while ok {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            out.insert(entry.th32ProcessID, (entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+            ok = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// The exe name of a running process.
+pub fn process_name(pid: u32) -> Option<String> {
+    process_table().remove(&pid).map(|(_, name)| name)
+}
+
+/// The nearest ancestor of this process with the given exe name.
+pub fn ancestor_named(exe: &str) -> Option<u32> {
+    let table = process_table();
+    let mut pid = std::process::id();
+    for _ in 0..16 {
+        let (parent, _) = table.get(&pid)?;
+        let (_, name) = table.get(parent)?;
+        if name.eq_ignore_ascii_case(exe) {
+            return Some(*parent);
+        }
+        pid = *parent;
+    }
+    None
+}
+
+/// Is the process still running?
+pub fn pid_alive(pid: u32) -> bool {
+    const STILL_ACTIVE: u32 = 259;
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code).is_ok();
+        let _ = CloseHandle(h);
+        ok && code == STILL_ACTIVE
+    }
+}
+
+/// Let processes we start take the foreground (we just got the keypress, so we may).
+pub fn allow_foreground() {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+/// Create a named mutex that lives as long as this process (a cheap "I'm running" marker).
+pub fn create_marker(name: &str) {
+    unsafe {
+        if let Ok(h) = CreateMutexW(None, false, &HSTRING::from(name)) {
+            let _ = h; // never closed: it lives until the process exits
+        }
+    }
+}
+
+/// Does a marker created by `create_marker` exist (in this login session)?
+pub fn marker_exists(name: &str) -> bool {
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 

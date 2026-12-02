@@ -64,7 +64,7 @@ impl Binding {
             .filter_map(|s| match s {
                 Step::Keys { .. } => Some(BindKind::Keys),
                 Step::Text(_) => Some(BindKind::Text),
-                Step::Run(_) | Step::Focus { .. } => Some(BindKind::Run),
+                Step::Run(_) | Step::Focus { .. } | Step::ClaudeJump(_) => Some(BindKind::Run),
                 Step::Shell { .. } => Some(BindKind::Shell),
                 Step::Media(_) => Some(BindKind::Media),
                 Step::Call(_) | Step::Prompt { .. } | Step::Clipboard(_) | Step::If { .. } => Some(BindKind::Macro),
@@ -93,7 +93,24 @@ pub const FN_CODE: u8 = 0x01;
 impl Bindings {
     pub fn from_config(cfg: &Config, layout: &Layout) -> Result<Self> {
         let runtime = Arc::new(Runtime::from_config(cfg)?);
-        let default = compile(&cfg.bindings, layout, &runtime, "bindings")?;
+        let mut default = compile(&cfg.bindings, layout, &runtime, "bindings")?;
+        if cfg.claude.jump {
+            // Fn+<slot key> jumps to that session, unless bound to something else.
+            for (i, key) in cfg.claude.slots.iter().enumerate() {
+                let t = parse_trigger(&format!("Fn+{key}"), layout).context("claude.slots")?;
+                default.entry(t).or_insert_with(|| {
+                    let tap = Macro { name: format!("claude.jump{}", i + 1), steps: vec![Step::ClaudeJump(i)], feedback: true };
+                    Arc::new(Binding {
+                        tap: Some(Arc::new(tap)),
+                        hold: None,
+                        double: None,
+                        hold_time: Duration::ZERO,
+                        double_time: Duration::ZERO,
+                        feedback: Some(true),
+                    })
+                });
+            }
+        }
         let mut profiles = Vec::new();
         for (name, p) in &cfg.profiles {
             let exes = p.matcher.exe.to_vec().iter().map(|e| crate::win::normalize_exe(e)).collect();

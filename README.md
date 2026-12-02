@@ -13,7 +13,9 @@ protocol can be added with a layout file — see [Adding a keyboard](#adding-a-k
 ## Features
 
 - **Lighting layers** — static key groups, waves, breathing, reactive (keypress) flashes.
-- **Signals** — named keys that other programs light up: `microrzr signal claude waiting`.
+- **Signals** — named keys that other programs light up: `microrzr signal git dirty`.
+- **Claude Code sessions** — one key per session: working, waiting for you, or done;
+  Fn+key jumps to that session's terminal tab.
 - **Macros** — key chords, typed text, Run-dialog launches, hidden or in-terminal
   PowerShell/Bash/cmd, media keys, focus-or-launch, prompts, conditions, variables.
 - **Gestures** — tap / hold / double-tap per key.
@@ -28,17 +30,49 @@ protocol can be added with a layout file — see [Adding a keyboard](#adding-a-k
 ## Usage
 
 ```
-microrzr daemon                 # run the background service
+microrzr install                # copy to %LOCALAPPDATA%\Programs\microrzr, start at login, start now
+microrzr status                 # what's running: keyboard, signals, Claude sessions
+microrzr stop / start           # stop (keyboard back to normal mode) / start again
+microrzr uninstall              # don't start at login anymore
 microrzr check                  # validate the config
 microrzr signal git dirty       # set a signal (or `off`, or any #rrggbb)
-microrzr set M1=amber Esc=red   # quick per-key test (daemon not running)
-microrzr mode normal            # hand the keyboard back to default behavior
+microrzr daemon                 # run in the foreground, logging to the console
+microrzr set M1=amber Esc=red   # quick per-key test (daemon stopped)
 ```
+
+The background daemon (`microrzrd.exe`) has no console window. It logs to
+`%APPDATA%\microrzr\microrzr.log` and has a notification-area icon to turn the lighting
+off, edit or reload the config, open the log, and quit. Running `install` again upgrades
+in place.
 
 Config lives at `%APPDATA%\microrzr\config.toml`; start from
 [`examples/config.toml`](examples/config.toml), which documents every option.
 
-Quit Razer Synapse first — the two will fight over the keyboard.
+Quit Razer Synapse first (and stop it from starting at login) — the two will fight
+over the keyboard.
+
+## Claude Code sessions
+
+```
+microrzr claude install         # add hooks to ~/.claude/settings.json (backed up first)
+```
+
+Each Claude Code session gets the next free slot key (`[claude] slots`, e.g. the
+numpad): dim while idle, pulsing blue while working, blinking amber when it needs
+permission or input, green when it's done and waiting for you. A summary signal (e.g.
+on Num Lock) shows the most urgent state. Fn+slot key brings that session's Windows
+Terminal tab (and split pane) to the front: instantly for normal tabs; renamed tabs and
+inactive panes are found by their screen text, which flips through the tabs briefly.
+Slots free up when a session ends or its terminal closes, and survive daemon restarts.
+
+### Git status
+
+With `[git] signal = "git"`, that signal follows the repo of the Claude Code session you
+used last: the one you typed into, started, jumped to, or focused (by its terminal title,
+or for renamed tabs, a tab named after its folder). `microrzr status` marks it with `*`.
+`git status` runs there every few seconds (without taking git's index lock): conflict
+(blinking red) > dirty (amber) > ahead, i.e. unpushed commits (purple) > clean (green);
+off outside a repo.
 
 ## Security note
 
@@ -58,8 +92,8 @@ See [`research/NOTES.md`](research/NOTES.md) for the protocol details.
 
 ## Ideas / roadmap
 
-- Integrations: Claude Code sessions, git + CI status, meeting countdown, mic mute,
-  system meters.
+- Integrations: git + CI status, meeting countdown, mic mute, system meters.
+- Start at login on Linux/macOS (a systemd user service / a LaunchAgent).
 - Pomodoro / focus mode with a progress bar across the number row.
 - Linux/macOS support.
 

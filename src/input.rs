@@ -20,6 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::bindings::{Bindings, Input, Trigger};
+use crate::claude::Sessions;
+use crate::daemon::{Request, Response};
 use crate::gestures::GestureEvent;
 use crate::layout::Layout;
 use crate::win::{self, INJECT_MARKER};
@@ -39,8 +41,14 @@ pub enum Event {
     KeyDown { scan: u16, ext: bool },
     /// A special key (vendor collection) went down/up.
     Special { code: u8, down: bool },
-    /// IPC request; the reply carries an error message on failure.
-    Signal { name: String, state: String, reply: Sender<Result<(), String>> },
+    /// IPC request (signal, Claude Code hook, status, quit).
+    Request { req: Request, reply: Sender<Response> },
+    /// Claude session state changed outside the engine (e.g. you jumped to one).
+    ClaudeChanged,
+    /// Reload the config now (tray menu).
+    Reload,
+    /// Turn the lighting layers off/on (tray menu); signals stay.
+    ToggleLights,
     /// Macro progress on the key that triggered it.
     Feedback { cell: Cell, kind: FeedbackKind },
     /// Device reader hit an error (unplugged?).
@@ -49,6 +57,8 @@ pub enum Event {
     FocusChanged,
     /// Something was used together with Fn (so releasing Fn isn't a lone tap).
     FnCombo,
+    /// The current repo's git state changed (None: not in a repo / no session).
+    Git(Option<&'static str>),
 }
 
 pub struct Shared {
@@ -56,6 +66,13 @@ pub struct Shared {
     last_input_ms: AtomicU64,
     pub fg_exe: RwLock<String>,
     pub bindings: RwLock<Arc<Bindings>>,
+    pub claude: Mutex<Sessions>,
+    /// The keyboard is connected (for the tray menu).
+    pub connected: AtomicBool,
+    /// Lighting layers switched off from the tray.
+    pub lights_off: AtomicBool,
+    /// How often to check the current repo's git status (0: not configured).
+    pub git_interval_ms: AtomicU64,
     tx: Mutex<Sender<Event>>,
     gestures: Mutex<Sender<GestureEvent>>,
     swallowed: Mutex<HashSet<u32>>,
@@ -66,14 +83,29 @@ pub struct Shared {
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
+/// The daemon's shared state, if it's running in this process.
+pub fn shared() -> Option<&'static Arc<Shared>> {
+    SHARED.get()
+}
+
 impl Shared {
-    pub fn init(bindings: Bindings, layout: &Layout, tx: Sender<Event>, gestures: Sender<GestureEvent>) -> Arc<Shared> {
+    pub fn init(
+        bindings: Bindings,
+        claude: Sessions,
+        layout: &Layout,
+        tx: Sender<Event>,
+        gestures: Sender<GestureEvent>,
+    ) -> Arc<Shared> {
         let cell = |k: &crate::layout::Key| (k.row as usize, k.col as usize);
         let s = Arc::new(Shared {
             fn_held: AtomicBool::new(false),
             last_input_ms: AtomicU64::new(0),
             fg_exe: RwLock::new(win::foreground_exe()),
             bindings: RwLock::new(Arc::new(bindings)),
+            claude: Mutex::new(claude),
+            connected: AtomicBool::new(false),
+            lights_off: AtomicBool::new(false),
+            git_interval_ms: AtomicU64::new(0),
             tx: Mutex::new(tx),
             gestures: Mutex::new(gestures),
             swallowed: Mutex::new(HashSet::new()),

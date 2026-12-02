@@ -44,6 +44,8 @@ pub enum Step {
     Prompt { label: String, var: String, default: Option<String>, remember: bool },
     Clipboard(String),
     Call(String),
+    /// Jump to the Claude Code session in this slot (0-based).
+    ClaudeJump(usize),
 }
 
 #[derive(Debug)]
@@ -172,6 +174,11 @@ impl Step {
             Step::Clipboard(c.clone())
         } else if let Some(m) = &s.macro_ {
             Step::Call(m.clone())
+        } else if let Some(n) = s.claude {
+            if n == 0 {
+                bail!("claude slots are numbered from 1");
+            }
+            Step::ClaudeJump(n - 1)
         } else {
             bail!("empty step")
         })
@@ -487,6 +494,7 @@ fn run_step(step: &Step, ctx: &mut Ctx) -> Result<Outcome> {
             ctx.depth -= 1;
             return r;
         }
+        Step::ClaudeJump(slot) => crate::claude::jump(*slot)?,
     }
     Ok(Outcome::Done)
 }
@@ -619,7 +627,7 @@ pub fn spawn(mac: Arc<Macro>, rt: Arc<Runtime>, cell: Option<(usize, usize)>, fe
             Ok(Outcome::Done) => fb(FeedbackKind::Ok),
             Ok(Outcome::Stopped) => fb(FeedbackKind::Clear),
             Err(e) => {
-                eprintln!("macro '{}' failed: {e:#}", mac.name);
+                crate::log!("macro '{}' failed: {e:#}", mac.name);
                 fb(FeedbackKind::Fail);
             }
         }

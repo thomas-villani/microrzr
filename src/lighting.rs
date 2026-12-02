@@ -39,6 +39,7 @@ struct Active {
     cell: Cell,
     style: Style,
     since: Instant,
+    state: String,
 }
 
 pub struct Lighting {
@@ -59,7 +60,12 @@ pub struct Lighting {
     /// keys, text, run, shell, media, macro
     kind_colors: [Rgb; 6],
     fn_cell: Option<Cell>,
+    /// Claude Code session slots and their looks (idle, working, waiting, done).
+    claude_cells: Vec<Cell>,
+    claude_styles: [Style; 4],
 }
+
+const CLAUDE_PREFIX: &str = "claude-slot#";
 
 const OK_FLASH: f32 = 1.0;
 const FAIL_FLASH: f32 = 2.0;
@@ -234,6 +240,33 @@ impl Lighting {
                 .collect::<Result<_>>()?;
             signal_defs.insert(name.clone(), SignalDef { cell: (k.row as usize, k.col as usize), states });
         }
+        let cl = &cfg.claude;
+        for state in cl.states.keys() {
+            if !config::CLAUDE_STATES.contains(&state.as_str()) {
+                bail!("claude.states: unknown state '{state}' (use {})", config::CLAUDE_STATES.join(", "));
+            }
+        }
+        if let Some(sig) = &cl.summary {
+            if !signal_defs.contains_key(sig) {
+                bail!("claude.summary: no signal named '{sig}' in [signals]");
+            }
+        }
+        if let Some(sig) = &cfg.git.signal {
+            let def = signal_defs.get(sig).with_context(|| format!("git.signal: no signal named '{sig}' in [signals]"))?;
+            for st in crate::git::STATES {
+                if !def.states.contains_key(st) {
+                    bail!("git.signal: signal '{sig}' needs a '{st}' state (all of: {})", crate::git::STATES.join(", "));
+                }
+            }
+        }
+        let claude_cells = cl
+            .slots
+            .iter()
+            .map(|k| layout.key(k).map(|k| (k.row as usize, k.col as usize)))
+            .collect::<Result<Vec<_>>>()
+            .context("claude.slots")?;
+        let cs = |s: &str| style(&cl.style(s)).with_context(|| format!("claude.states.{s}"));
+        let claude_styles = [cs("idle")?, cs("working")?, cs("waiting")?, cs("done")?];
         let bc = &cfg.lighting.binding_colors;
         let kc = |s: &str| rgb(s).context("lighting.binding_colors");
         Ok(Self {
@@ -248,6 +281,8 @@ impl Lighting {
             fn_dim: cfg.lighting.fn_dim.clamp(0.0, 1.0),
             kind_colors: [kc(&bc.keys)?, kc(&bc.text)?, kc(&bc.run)?, kc(&bc.shell)?, kc(&bc.media)?, kc(&bc.macro_)?],
             fn_cell: layout.key("Fn").ok().map(|k| (k.row as usize, k.col as usize)),
+            claude_cells,
+            claude_styles,
             pressed: HashMap::new(),
             signal_defs,
             active: HashMap::new(),
@@ -298,8 +333,43 @@ impl Lighting {
                 ttl: None,
             },
         };
-        self.active.insert(name.to_string(), Active { cell: def.cell, style, since: Instant::now() });
+        let active = Active { cell: def.cell, style, since: Instant::now(), state: state.to_string() };
+        self.active.insert(name.to_string(), active);
         Ok(())
+    }
+
+    /// Active signals and their states (Claude slots excluded).
+    pub fn signals(&self) -> Vec<(String, String)> {
+        let mut v: Vec<_> = self
+            .active
+            .iter()
+            .filter(|(n, _)| !n.starts_with(CLAUDE_PREFIX))
+            .map(|(n, a)| (n.clone(), a.state.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Show Claude Code sessions: per slot, its state and when it entered it.
+    pub fn set_claude(&mut self, slots: &[Option<(crate::claude::State, Instant)>]) {
+        use crate::claude::State;
+        for (i, &cell) in self.claude_cells.iter().enumerate() {
+            let name = format!("{CLAUDE_PREFIX}{i}");
+            match slots.get(i).copied().flatten() {
+                None => {
+                    self.active.remove(&name);
+                }
+                Some((state, since)) => {
+                    let style = self.claude_styles[match state {
+                        State::Idle => 0,
+                        State::Working => 1,
+                        State::Waiting => 2,
+                        State::Done => 3,
+                    }];
+                    self.active.insert(name, Active { cell, style, since, state: state.name().into() });
+                }
+            }
+        }
     }
 
     fn kind_color(&self, k: BindKind) -> Rgb {

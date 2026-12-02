@@ -57,17 +57,36 @@ period = "6s"
 # A state is a color, or { color, effect = "solid" | "pulse" | "blink", ttl = "30s" }.
 # ---------------------------------------------------------------------------
 
-[signals.claude]
-key = "M6"
+[signals.claude]                     # all Claude Code sessions at a glance (see [claude])
+key = "NumLock"
 states.working = { color = "#0060ff", effect = "pulse" }
 states.waiting = { color = "#ffa000", effect = "blink" }
-states.done = { color = "#00ff40", ttl = "5m" }
+states.done = "#00ff40"
 
 [signals.git]
 key = "F12"
 states.clean = "#00ff40"
 states.dirty = "#ffa000"
+states.ahead = "#a000ff"     # commits not pushed yet
 states.conflict = { color = "#ff0000", effect = "blink" }
+
+[git]                        # F12 follows the repo of the Claude Code session you used last
+signal = "git"               # conflict > dirty > ahead > clean; off outside a repo
+interval = "3s"
+
+# ---------------------------------------------------------------------------
+# Claude Code sessions: each session gets a slot key showing
+#   idle (dim) / working (blue pulse) / waiting for you (amber blink) / done (green)
+# and Fn+<slot key> jumps to that session's Windows Terminal tab.
+# Run `microrzr claude install` once to add the hooks to ~/.claude/settings.json.
+# ---------------------------------------------------------------------------
+
+[claude]
+slots = ["Num7", "Num8", "Num9", "Num4", "Num5", "Num6"]
+summary = "claude"                   # drive this signal with the most urgent state
+done_fade = "10m"                    # "done" settles to idle (or when you jump there)
+jump = true                          # bind Fn+<slot key> (unless you bound it yourself)
+# states.waiting = { color = "#ff0000", effect = "blink" }   # idle/working/waiting/done
 
 # ---------------------------------------------------------------------------
 # Macros: named step sequences. Step kinds (one per step):
@@ -76,6 +95,7 @@ states.conflict = { color = "#ff0000", effect = "blink" }
 #   media = "play"                 focus = { exe, run }  wait = "150ms"
 #   if = {cond}, then/else = [..]  require = {cond}      (stop quietly if false)
 #   prompt = "Label", var = "x"    clipboard = "..."     macro = "other"
+#   claude = 2                     (jump to the Claude Code session in slot 2)
 # Conditions: focused, title (regex), running, clipboard (regex), not = {...}
 # Variables in text/run/clipboard: {clipboard} {url} {title} {exe} {date} {time}
 #   {env.NAME} and prompt vars; filters: {x|url} {x|trim} {x|first_line}

@@ -27,6 +27,67 @@ pub struct Config {
     pub bindings: HashMap<String, toml::Value>,
     #[serde(default)]
     pub profiles: HashMap<String, Profile>,
+    #[serde(default)]
+    pub claude: Claude,
+    #[serde(default)]
+    pub git: Git,
+}
+
+/// The git status of the current Claude Code session's repo, as a signal.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Git {
+    /// The signal to drive (states: conflict, dirty, ahead, clean). None: off.
+    pub signal: Option<String>,
+    /// How often to run `git status`.
+    #[serde(with = "humantime_serde")]
+    pub interval: Duration,
+}
+
+impl Default for Git {
+    fn default() -> Self {
+        Self { signal: None, interval: Duration::from_secs(3) }
+    }
+}
+
+/// Claude Code sessions, one key each (fed by `microrzr claude-hook`).
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Claude {
+    /// Keys for session slots, in allocation order. Empty: the feature is off.
+    pub slots: Vec<String>,
+    /// Signal to drive with the overall state: waiting > working > done.
+    pub summary: Option<String>,
+    /// After this long, "done" settles to "idle".
+    #[serde(with = "humantime_serde")]
+    pub done_fade: Duration,
+    /// Bind Fn+<slot key> to jump to that session's terminal tab.
+    pub jump: bool,
+    /// Looks for idle / working / waiting / done.
+    pub states: HashMap<String, StyleSpec>,
+}
+
+pub const CLAUDE_STATES: [&str; 4] = ["idle", "working", "waiting", "done"];
+
+impl Default for Claude {
+    fn default() -> Self {
+        Self { slots: Vec::new(), summary: None, done_fade: Duration::from_secs(600), jump: true, states: HashMap::new() }
+    }
+}
+
+impl Claude {
+    /// The configured look for `state`, or the built-in one.
+    pub fn style(&self, state: &str) -> StyleSpec {
+        self.states.get(state).cloned().unwrap_or_else(|| {
+            let full = |color: &str, effect| StyleSpec::Full { color: color.into(), effect, ttl: None };
+            match state {
+                "working" => full("#0060ff", Effect::Pulse),
+                "waiting" => full("#ffa000", Effect::Blink),
+                "done" => full("#00ff40", Effect::Solid),
+                _ => full("#101828", Effect::Solid),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,7 +110,7 @@ impl Default for Shells {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Power {
     #[serde(with = "humantime_serde")]
@@ -258,6 +319,8 @@ pub struct Step {
     pub clipboard: Option<String>,
     #[serde(rename = "macro")]
     pub macro_: Option<String>,
+    /// Jump to the Claude Code session in slot N (1-based).
+    pub claude: Option<usize>,
 
     // options
     /// keys: pause between chords
@@ -367,6 +430,7 @@ impl Step {
             ("prompt", self.prompt.is_some()),
             ("clipboard", self.clipboard.is_some()),
             ("macro", self.macro_.is_some()),
+            ("claude", self.claude.is_some()),
         ];
         let set: Vec<&str> = kinds.iter().filter(|(_, s)| *s).map(|(k, _)| *k).collect();
         match set.as_slice() {
