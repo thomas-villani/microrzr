@@ -1,8 +1,13 @@
-# The user guide. `cargo build --release` renders it to target/release/docs (see build.rs);
-# preview while writing with:
+# The user guide. `cargo build --release` renders it to target/release/docs (see build.rs),
+# for the tray's Help item to open from disk. .github/workflows/docs.yml publishes it to
+# GitHub Pages with DOCS_OFFLINE=false (no offline plugin) and DOCS_REPO_URL set.
+# Preview while writing with:
 #   uvx --from mkdocs --with-requirements docs/requirements.txt mkdocs serve
 site_name: microrzr
 site_description: User guide for microrzr, a small replacement for Razer Synapse
+site_url: https://thomas-villani.github.io/microrzr/
+# Online only: the theme fetches the repo's star count from GitHub's API.
+repo_url: !ENV [DOCS_REPO_URL, null]
 docs_dir: docs
 site_dir: target/docs
 exclude_docs: requirements.txt
@@ -30,7 +35,8 @@ theme:
 
 plugins:
   - search
-  - offline # search that works from file:// and no directory URLs
+  - offline: # search that works from file:// and no directory URLs
+      enabled: !ENV [DOCS_OFFLINE, true]
 
 extra:
   polyfills:
