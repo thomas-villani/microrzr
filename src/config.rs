@@ -508,6 +508,9 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Self> {
         let cfg: Config = toml::from_str(text)?;
+        // Durations end up added to clock times; far-off ones would overflow.
+        at_most("lighting.fn_overlay_time", Some(cfg.lighting.fn_overlay_time), Duration::from_secs(60))?;
+        at_most("git.interval", Some(cfg.git.interval), Duration::from_secs(86400))?;
         for (name, m) in &cfg.macros {
             for s in &m.steps {
                 s.validate().with_context(|| format!("macro '{name}'"))?;
@@ -532,6 +535,14 @@ impl Config {
 pub fn app_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("microrzr")
+}
+
+/// Refuse a duration setting longer than `max`.
+pub fn at_most(name: &str, d: Option<Duration>, max: Duration) -> Result<()> {
+    if d.is_some_and(|d| d > max) {
+        bail!("{name} can be at most {}", humantime_serde::re::humantime::format_duration(max));
+    }
+    Ok(())
 }
 
 /// Replace `path` with `contents` all at once: a crash or power cut mid-write leaves the
@@ -621,6 +632,18 @@ mod tests {
             }
         }
         assert!(checked >= 15, "only found {checked} examples");
+    }
+
+    #[test]
+    fn durations_have_limits() {
+        let e = Config::parse("[git]\ninterval = \"1000y\"").unwrap_err().to_string();
+        assert!(e.contains("git.interval can be at most 1day"), "{e}");
+        assert!(Config::parse("[lighting]\nfn_overlay_time = \"2h\"").is_err());
+        let layout = crate::layout::Layout::blackwidow_v4();
+        let cfg = Config::parse("[bindings]\nM1 = { tap = { keys = \"A\" }, hold_time = \"1h\" }").unwrap();
+        let Err(e) = crate::bindings::Bindings::from_config(&cfg, &layout) else { panic!("accepted a 1h hold_time") };
+        let e = format!("{e:#}");
+        assert!(e.contains("hold_time can be at most 10s"), "{e}");
     }
 
     #[test]

@@ -28,6 +28,14 @@ use crate::{keys, prompt, win};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// A shell step that isn't `background` is stopped after this long, so a hung command
+/// can't leave its macro (and the key's feedback) running forever.
+pub const SHELL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+fn humantime(d: Duration) -> String {
+    humantime_serde::re::humantime::format_duration(d).to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellKind {
     Pwsh,
@@ -683,14 +691,35 @@ fn run_shell(
         return Ok(());
     }
     let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
-    let mut err = String::new();
+    // Read stderr on the side: a process the script started in the background can hold
+    // the pipe open long after the script itself has finished.
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
     if let Some(mut e) = child.stderr.take() {
-        let _ = e.read_to_string(&mut err);
+        thread::spawn(move || {
+            let mut err = String::new();
+            let _ = e.read_to_string(&mut err);
+            let _ = err_tx.send(err);
+        });
     }
-    let status = child.wait()?;
+    let deadline = std::time::Instant::now() + SHELL_TIMEOUT;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let err = err_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
     if let Some(p) = path {
         let _ = std::fs::remove_file(p);
     }
+    let Some(status) = status else {
+        bail!("command still running after {}; stopped it (use background = true for long jobs)", humantime(SHELL_TIMEOUT));
+    };
     if !status.success() {
         let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
         bail!("command failed ({status}){}", if last.is_empty() { String::new() } else { format!(": {last}") });
@@ -701,6 +730,9 @@ fn run_shell(
 /// Run a macro on its own thread, reporting progress as key feedback.
 pub fn spawn(mac: Arc<Macro>, rt: Arc<Runtime>, cell: Option<(usize, usize)>, feedback: bool, mods: u8, tx: Sender<Event>) {
     thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+        // `run` steps use ShellExecute, which wants COM on the calling thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         let fb = |kind| {
             if let (true, Some(cell)) = (feedback, cell) {
                 let _ = tx.send(Event::Feedback { cell, kind });
@@ -847,6 +879,15 @@ mod tests {
         let got = output("cmd", &["/C", &p.display().to_string()]);
         let _ = std::fs::remove_file(&p);
         assert_eq!(got.trim_end_matches("\r\n"), ascii);
+    }
+
+    #[test]
+    fn background_child_does_not_hold_the_step() {
+        // `start /b` hands the child our stderr pipe; it keeps it open for ~4 s.
+        let started = std::time::Instant::now();
+        run_shell(&Shells::default(), ShellKind::Cmd, "start /b ping -n 5 127.0.0.1 >nul & exit 0", &[], false, false, "t")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]

@@ -19,6 +19,13 @@ fn main() {
     }
     let config = config.unwrap_or_else(config::Config::default_path);
     let _ = log::to_file(&log::path());
+    if std::env::var_os(daemon::RESTARTED_ENV).is_some() {
+        // Restarted after a crash: the old process may still be exiting.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while service::running() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
     if service::running() {
         microrzr::log!("already running; exiting");
         return;

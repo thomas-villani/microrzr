@@ -4,18 +4,22 @@
 //! consult shared state, hand bound presses to the gesture thread, and forward key
 //! presses to the engine for reactive lighting.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::cell::Cell as StdCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-    LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+    LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetTimer, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_MOUSEWHEEL, WM_SYSKEYDOWN,
 };
 
@@ -77,7 +81,9 @@ pub struct Shared {
     pub git_untracked: AtomicBool,
     tx: Mutex<Sender<Event>>,
     gestures: Mutex<Sender<GestureEvent>>,
-    swallowed: Mutex<HashSet<u32>>,
+    /// Bound keys whose presses we swallowed, by vk code, with when they last went down
+    /// (or repeated).
+    swallowed: Mutex<HashMap<u32, Instant>>,
     scan_cells: HashMap<(u16, bool), Cell>,
     code_cells: HashMap<u8, Cell>,
     start: Instant,
@@ -111,7 +117,7 @@ impl Shared {
             git_untracked: AtomicBool::new(true),
             tx: Mutex::new(tx),
             gestures: Mutex::new(gestures),
-            swallowed: Mutex::new(HashSet::new()),
+            swallowed: Mutex::new(HashMap::new()),
             scan_cells: layout.keys.iter().filter_map(|k| Some(((k.scan?, k.ext), cell(k)))).collect(),
             code_cells: layout.keys.iter().filter_map(|k| Some((k.code?, cell(k)))).collect(),
             start: Instant::now(),
@@ -165,7 +171,16 @@ impl Shared {
     }
 }
 
+/// Auto-repeat comes at least this often (the longest Windows repeat delay is 1 s). A
+/// "repeat" after a longer gap is a new press whose key-up we missed (it went to the lock
+/// screen or Ctrl+Alt+Del's secure desktop, where hooks aren't called).
+const REPEAT_GAP: Duration = Duration::from_millis(1500);
+
+/// GetTickCount at the last hook call: the watchdog compares it with the last input.
+static HOOK_ALIVE: AtomicU32 = AtomicU32::new(0);
+
 unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    HOOK_ALIVE.store(unsafe { GetTickCount() }, Ordering::Relaxed);
     if code >= 0 {
         if let Some(s) = SHARED.get() {
             let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
@@ -177,18 +192,24 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
                 let input = Input::Scan(k.scanCode as u16, (k.flags & LLKHF_EXTENDED).0 != 0);
                 let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
                 let mut swallowed = s.swallowed.lock().unwrap();
+                let now = Instant::now();
                 if down {
-                    if swallowed.contains(&k.vkCode) {
-                        return LRESULT(1); // auto-repeat of a bound key
+                    if let Some(last) = swallowed.get_mut(&k.vkCode) {
+                        if now.duration_since(*last) < REPEAT_GAP {
+                            *last = now;
+                            return LRESULT(1); // auto-repeat of a bound key
+                        }
+                        swallowed.remove(&k.vkCode);
+                        s.release(input); // finish the press whose key-up we missed
                     }
                     if let Input::Scan(scan, ext) = input {
                         s.send(Event::KeyDown { scan, ext });
                     }
                     if s.press(input) {
-                        swallowed.insert(k.vkCode);
+                        swallowed.insert(k.vkCode, now);
                         return LRESULT(1);
                     }
-                } else if swallowed.remove(&k.vkCode) {
+                } else if swallowed.remove(&k.vkCode).is_some() {
                     s.release(input);
                     return LRESULT(1);
                 }
@@ -199,6 +220,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LR
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    HOOK_ALIVE.store(unsafe { GetTickCount() }, Ordering::Relaxed);
     if code >= 0 {
         if let Some(s) = SHARED.get() {
             let m = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
@@ -243,9 +265,9 @@ unsafe extern "system" fn foreground_proc(
 pub fn run_message_loop() -> anyhow::Result<()> {
     unsafe {
         let module = GetModuleHandleW(None)?;
-        SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module.into()), 0)?;
         crate::wheel::start(module.into());
-        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module.into()), 0)?;
+        install_hooks()?;
+        SetTimer(None, 0, WATCHDOG_MS, Some(watchdog));
         SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -262,4 +284,52 @@ pub fn run_message_loop() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+thread_local! {
+    /// The installed keyboard and mouse hooks (they belong to the message-loop thread).
+    static HOOKS: StdCell<Option<(HHOOK, HHOOK)>> = const { StdCell::new(None) };
+}
+
+/// Install the low-level hooks, replacing any installed before.
+fn install_hooks() -> anyhow::Result<()> {
+    unsafe {
+        if let Some((k, m)) = HOOKS.take() {
+            let _ = UnhookWindowsHookEx(k);
+            let _ = UnhookWindowsHookEx(m);
+        }
+        let module = GetModuleHandleW(None)?;
+        let k = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module.into()), 0)?;
+        let m = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module.into()), 0)?;
+        HOOKS.set(Some((k, m)));
+        HOOK_ALIVE.store(GetTickCount(), Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+const WATCHDOG_MS: u32 = 5000;
+
+/// Windows quietly removes a low-level hook that's slow to answer (after a stall, or
+/// paging after resume), and then every binding stops working. Every 5 s: if there has
+/// been keyboard or mouse input that our hooks didn't see, install them again. (That
+/// also happens after typing on the lock screen, where hooks aren't called; harmless.)
+unsafe extern "system" fn watchdog(_: HWND, _: u32, _: usize, _: u32) {
+    static LAST_LOG: AtomicU32 = AtomicU32::new(0);
+    let mut lii = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if !unsafe { GetLastInputInfo(&mut lii) }.as_bool() {
+        return;
+    }
+    let alive = HOOK_ALIVE.load(Ordering::Relaxed);
+    if (lii.dwTime.wrapping_sub(alive) as i32) < 2000 {
+        return;
+    }
+    let result = install_hooks();
+    let now = unsafe { GetTickCount() };
+    if now.wrapping_sub(LAST_LOG.load(Ordering::Relaxed)) > 3_600_000 || result.is_err() {
+        LAST_LOG.store(now, Ordering::Relaxed);
+        match result {
+            Ok(()) => crate::log!("input hooks went quiet; reinstalled them"),
+            Err(e) => crate::log!("reinstalling input hooks: {e:#}"),
+        }
+    }
 }

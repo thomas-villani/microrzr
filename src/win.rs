@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
@@ -12,7 +12,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Threading::{
     AttachThreadInput, CreateMutexW, GetCurrentThreadId, GetExitCodeProcess, OpenMutexW, OpenProcess,
     SYNCHRONIZATION_SYNCHRONIZE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -78,14 +78,20 @@ fn send_without(mods: u8, inputs: Vec<INPUT>) {
         .flat_map(|(_, vks)| vks)
         .filter(|&vk| key_down(vk))
         .collect();
-    let mut all = Vec::with_capacity(inputs.len() + held.len() * 2 + 2);
-    if mods & ALT != 0 && !held.is_empty() {
-        // An unassigned key, so letting go of Alt doesn't open the app's menu.
-        all.extend([vk_input(0xE8, false), vk_input(0xE8, true)]);
+    let mut all = Vec::with_capacity(inputs.len() + held.len() * 2 + 4);
+    // An unassigned key, so letting go of Alt doesn't open the app's menu. Needed before
+    // our Alt-up, and again after Alt goes back down, before you let go of it yourself.
+    let mask = [vk_input(0xE8, false), vk_input(0xE8, true)];
+    let alt = held.iter().any(|vk| matches!(vk, 0xA4 | 0xA5));
+    if alt {
+        all.extend(mask);
     }
     all.extend(held.iter().map(|&vk| vk_input(vk, true)));
     all.extend(inputs);
     all.extend(held.iter().map(|&vk| vk_input(vk, false)));
+    if alt {
+        all.extend(mask);
+    }
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
 
@@ -394,8 +400,10 @@ pub fn clipboard_get() -> Result<String> {
         if p.is_null() {
             return Ok(String::new());
         }
+        // Up to the first NUL, but never past the end of the block.
+        let max = GlobalSize(hg) / 2;
         let mut len = 0;
-        while *p.add(len) != 0 {
+        while len < max && *p.add(len) != 0 {
             len += 1;
         }
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
@@ -415,9 +423,17 @@ pub fn clipboard_set(text: &str) -> Result<()> {
         EmptyClipboard()?;
         let hg = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
         let p = GlobalLock(hg) as *mut u16;
+        if p.is_null() {
+            let _ = GlobalFree(Some(hg));
+            bail!("couldn't lock clipboard memory");
+        }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
         let _ = GlobalUnlock(hg);
-        SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hg.0)))?;
+        // On success the clipboard owns the memory; on failure it's still ours to free.
+        if let Err(e) = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hg.0))) {
+            let _ = GlobalFree(Some(hg));
+            return Err(e.into());
+        }
         Ok(())
     })();
     unsafe {

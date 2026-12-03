@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, ShellExecuteW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
     MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow,
     TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_COMMAND, WM_ENDSESSION,
     WM_LBUTTONUP, WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
@@ -91,8 +92,9 @@ fn load_icon() -> HICON {
     unsafe {
         let size = GetSystemMetrics(SM_CXSMICON);
         let hinst = GetModuleHandleW(None).ok();
-        // Resource 1: the icon embedded by build.rs.
-        match LoadImageW(hinst.map(Into::into), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+        // Resource 1: the icon embedded by build.rs. LR_SHARED: Windows owns the handle, so
+        // loading it again when Explorer restarts doesn't leak one each time.
+        match LoadImageW(hinst.map(Into::into), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR | LR_SHARED) {
             Ok(h) => HICON(h.0),
             Err(_) => LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
         }
@@ -122,7 +124,8 @@ fn header() -> String {
     if let Some(sh) = input::shared() {
         let kb = sh.connected.load(Ordering::Relaxed);
         s += if kb { " · keyboard connected" } else { " · keyboard not found" };
-        let n = sh.claude.lock().unwrap().slots.iter().flatten().count();
+        // try_lock: the menu shouldn't wait (this thread also runs the input hooks).
+        let n = sh.claude.try_lock().map_or(0, |c| c.slots.iter().flatten().count());
         if n > 0 {
             s += &format!(" · {n} Claude session{}", if n == 1 { "" } else { "s" });
         }
@@ -157,15 +160,20 @@ fn show_menu(hwnd: HWND) {
     }
 }
 
+/// Open a file in its app. On its own thread: ShellExecute can take seconds, and this
+/// thread also runs the input hooks, which Windows removes if they don't answer quickly.
 fn open(path: &Path) {
     let p = HSTRING::from(path.as_os_str());
-    unsafe {
+    std::thread::spawn(move || unsafe {
+        // ShellExecute wants COM (shell extensions can fail without it).
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let r = ShellExecuteW(None, w!("open"), &p, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         if r.0 as isize <= 32 {
             // No app associated with the file type.
             let _ = ShellExecuteW(None, w!("open"), w!("notepad.exe"), &p, PCWSTR::null(), SW_SHOWNORMAL);
         }
-    }
+        CoUninitialize();
+    });
 }
 
 /// Quit through the engine (restores the keyboard), waiting briefly for it.

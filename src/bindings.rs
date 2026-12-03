@@ -193,6 +193,9 @@ fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &R
                     mods: t.mods,
                 },
                 BindingSpec::Gestures(g) => {
+                    for (name, d) in [("hold_time", g.hold_time), ("double_time", g.double_time)] {
+                        crate::config::at_most(name, d, Duration::from_secs(10)).with_context(ctx)?;
+                    }
                     let get = |r: &Option<StepRef>, name: &str| {
                         r.as_ref().map(|r| resolve(r, runtime, label(&format!(".{name}")))).transpose().with_context(ctx)
                     };

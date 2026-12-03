@@ -60,6 +60,8 @@ impl<T> Pairs<T> {
         match self.hooks.iter().position(fresh) {
             Some(i) => self.hooks.remove(i).unwrap().2,
             None => {
+                // Pruned here too: if our hook stops being called, raws would pile up.
+                self.raws.retain(|r| now.duration_since(r.0) < PAIR_WITHIN);
                 self.raws.push_back((now, delta, roller));
                 None
             }
@@ -84,6 +86,9 @@ struct Wheel {
     pairs: Pairs<GestureEvent>,
     /// Raw Input device handle -> is it the keyboard's roller?
     devices: HashMap<isize, bool>,
+    /// The expiry timer is running. It's started once, not restarted for each event:
+    /// restarting would hold unconfirmed events until scrolling paused.
+    timer: bool,
 }
 
 thread_local! {
@@ -103,7 +108,7 @@ pub fn start(hinst: HINSTANCE) {
             })
     };
     match created {
-        Ok(hwnd) => WHEEL.set(Some(Wheel { hwnd, pairs: Pairs::new(), devices: HashMap::new() })),
+        Ok(hwnd) => WHEEL.set(Some(Wheel { hwnd, pairs: Pairs::new(), devices: HashMap::new(), timer: false })),
         Err(e) => crate::log!("can't tell the roller from the mouse wheel: {e}"),
     }
 }
@@ -120,8 +125,10 @@ pub fn hooked(delta: i16, bound: Option<GestureEvent>) -> bool {
     let result = WHEEL.with_borrow_mut(|w| match w {
         Some(w) => {
             let r = w.pairs.hook(now, delta, bound);
-            if r.is_err() {
-                unsafe { SetTimer(Some(w.hwnd), 1, PAIR_WITHIN.as_millis() as u32, None) };
+            if r.is_err() && !w.timer {
+                // Half the window, so an unconfirmed event waits at most 1.5x PAIR_WITHIN.
+                unsafe { SetTimer(Some(w.hwnd), 1, PAIR_WITHIN.as_millis() as u32 / 2, None) };
+                w.timer = true;
             }
             r
         }
@@ -184,6 +191,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let out = w.pairs.expire(Instant::now());
                 if w.pairs.hooks.is_empty() {
                     let _ = unsafe { KillTimer(Some(hwnd), 1) };
+                    w.timer = false;
                 }
                 out
             });

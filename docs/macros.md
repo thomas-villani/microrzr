@@ -60,6 +60,9 @@ A command fails when its exit code isn't 0.
 | `terminal = true` | Runs in a new Windows Terminal tab that stays open |
 | `background = true` | Doesn't wait for it to finish, so failures aren't noticed |
 
+Otherwise the macro waits for the command, and stops it if it's still running after 10
+minutes. Use `background = true` for anything longer.
+
 PowerShell runs as `pwsh` and Bash as Git Bash. To use something else, see `[shells]` in the
 [reference](reference.md#shells).
 
