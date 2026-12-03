@@ -175,11 +175,19 @@ fn compile_layers(list: &[config::Layer], layout: &Layout, scope: &str) -> Resul
     Ok(layers)
 }
 
+/// Where `t` seconds falls in a cycle of `period` seconds, in [0, 1).
+///
+/// `t` is f64 and reduced before converting: as an f32, seconds since the last config
+/// reload lose precision within days (62 ms steps after a week), and animations stutter.
+fn phase(t: f64, period: f32) -> f32 {
+    (t / period as f64).fract() as f32
+}
+
 /// Draw layers into `px`; returns whether anything is animating.
 fn draw_layers(
     layers: &[Layer],
     px: &mut [Vec<Rgb>],
-    t: f32,
+    t: f64,
     now: Instant,
     pressed: &HashMap<Cell, Instant>,
     cols: usize,
@@ -198,14 +206,13 @@ fn draw_layers(
                 for &(r, c) in cells {
                     let x = if *split { (c as f32 - center).abs() } else { c as f32 };
                     let pos = x * dir.0 + r as f32 * dir.1;
-                    px[r][c] = gradient(colors, pos / wavelength - t / period);
+                    px[r][c] = gradient(colors, pos / wavelength - phase(t, *period));
                 }
             }
             Layer::Breathing { cells, colors, period } => {
                 animated = true;
-                let cycle = t / period;
-                let color = colors[(cycle as usize) % colors.len()];
-                let k = 0.5 - 0.5 * (cycle * TAU).cos();
+                let color = colors[((t / *period as f64) as u64 % colors.len() as u64) as usize];
+                let k = 0.5 - 0.5 * (phase(t, *period) * TAU).cos();
                 for &(r, c) in cells {
                     px[r][c] = scale(color, k);
                 }
@@ -214,7 +221,7 @@ fn draw_layers(
                 animated = true;
                 let n = groups.len() as f32;
                 for (i, cells) in groups.iter().enumerate() {
-                    let color = gradient(colors, t / period + i as f32 / n);
+                    let color = gradient(colors, phase(t, *period) + i as f32 / n);
                     for &(r, c) in cells {
                         px[r][c] = color;
                     }
@@ -413,7 +420,7 @@ impl Lighting {
     /// Order: base layers -> accent tint -> profile layers -> bound keys / Fn overlay
     /// -> signals -> macro feedback. Returns the frame and whether it is animating.
     pub fn render(&mut self, now: Instant, power: f32, keep_signals: bool, view: &View) -> (Frame, bool) {
-        let t = now.duration_since(self.epoch).as_secs_f32();
+        let t = now.duration_since(self.epoch).as_secs_f64();
         let mut px = vec![vec![[0.0f32; 3]; self.cols]; self.rows];
         let base = self.brightness * power;
         let mut animated = false;
@@ -454,12 +461,13 @@ impl Lighting {
         self.active.retain(|_, a| a.style.ttl.is_none_or(|ttl| now.duration_since(a.since) < ttl));
         let sig_scale = if keep_signals { self.brightness.max(0.3) } else { base };
         for a in self.active.values() {
-            let age = now.duration_since(a.since).as_secs_f32();
+            // Signals can stay on for days: keep their age as f64 (see `phase`).
+            let age = now.duration_since(a.since).as_secs_f64();
             let k = match a.style.effect {
                 Effect::Solid => 1.0,
-                Effect::Pulse => 0.3 + 0.7 * (0.5 - 0.5 * (age / 1.6 * TAU).cos()),
+                Effect::Pulse => 0.3 + 0.7 * (0.5 - 0.5 * (phase(age, 1.6) * TAU).cos()),
                 Effect::Blink => {
-                    if (age % 1.0) < 0.5 { 1.0 } else { 0.05 }
+                    if phase(age, 1.0) < 0.5 { 1.0 } else { 0.05 }
                 }
             };
             animated |= a.style.effect != Effect::Solid || a.style.ttl.is_some();
@@ -472,6 +480,8 @@ impl Lighting {
             match kind {
                 FeedbackKind::Ok => age < OK_FLASH,
                 FeedbackKind::Fail => age < FAIL_FLASH,
+                // A macro can't run longer than a shell step's timeout (plus a margin).
+                FeedbackKind::Running => age < crate::macros::SHELL_TIMEOUT.as_secs_f32() + 60.0,
                 _ => true,
             }
         });
@@ -570,6 +580,12 @@ mod tests {
         // A third of a period later, each has moved on to the next one's color.
         let (f, _) = l.render(l.epoch + Duration::from_secs(2), 1.0, true, &NO_VIEW);
         assert_eq!((at(&f, "A"), at(&f, "B"), at(&f, "C")), ([0, 255, 0], [0, 0, 255], [255, 0, 0]));
+        // Still smooth after a month without a reload: frames 50 ms apart differ.
+        let month = l.epoch + Duration::from_secs(30 * 86400);
+        let (f, _) = l.render(month, 1.0, true, &NO_VIEW);
+        assert_eq!(at(&f, "A"), [255, 0, 0]);
+        let (g, _) = l.render(month + Duration::from_millis(50), 1.0, true, &NO_VIEW);
+        assert_ne!(at(&f, "A"), at(&g, "A"));
     }
 
     #[test]

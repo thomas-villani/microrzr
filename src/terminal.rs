@@ -23,7 +23,7 @@ use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Console::{
     AttachConsole, CONSOLE_SCREEN_BUFFER_INFO, COORD, FreeConsole, GetConsoleScreenBufferInfo, GetConsoleTitleW,
-    ReadConsoleOutputCharacterW, SetConsoleTitleW,
+    ReadConsoleOutputCharacterW, SetConsoleCtrlHandler, SetConsoleTitleW,
 };
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BSTR, VT_I4};
 use windows::Win32::UI::Accessibility::{
@@ -231,6 +231,7 @@ fn find_by_text(uia: &IUIAutomation, target: &HashSet<String>) -> Result<Option<
 /// The console titles of these processes (each attached to in turn).
 /// Stdout must not be a console (it's a pipe when the daemon asks).
 pub fn titles(pids: &[u32]) -> Vec<(u32, String)> {
+    ignore_ctrl_c();
     let mut out = Vec::new();
     for &pid in pids {
         unsafe {
@@ -246,6 +247,7 @@ pub fn titles(pids: &[u32]) -> Vec<(u32, String)> {
 
 /// Bring the terminal tab (and pane) hosting `pid` to the front.
 pub fn jump(pid: u32) -> Result<()> {
+    ignore_ctrl_c();
     unsafe {
         let _ = FreeConsole();
         AttachConsole(pid).with_context(|| format!("attaching to the console of process {pid}"))?;
@@ -320,5 +322,13 @@ mod tests {
         assert!(d.contains("cwd: C:\\Users\\me\\proj"));
         assert!(!d.iter().any(|l| l.contains("short")));
         assert_eq!(d.len(), 3, "{d:?}");
+    }
+}
+
+/// Once attached to a console, Ctrl+C pressed there goes to us as well and
+/// would kill us mid-jump, leaving our marker as the tab's title.
+fn ignore_ctrl_c() {
+    unsafe {
+        let _ = SetConsoleCtrlHandler(None, true);
     }
 }

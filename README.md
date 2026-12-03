@@ -1,5 +1,8 @@
 # microrzr
 
+[![CI](https://github.com/thomas-villani/microrzr/actions/workflows/ci.yml/badge.svg)](https://github.com/thomas-villani/microrzr/actions/workflows/ci.yml)
+[![Docs](https://github.com/thomas-villani/microrzr/actions/workflows/docs.yml/badge.svg)](https://thomas-villani.github.io/microrzr/)
+
 A tiny, fast replacement for Razer Synapse on Windows: per-key lighting, macros, and
 status signals for Razer keyboards — in a ~2 MB binary using ~25 MB of RAM, instead of
 Synapse's ~1.4 GB.
@@ -46,9 +49,10 @@ The background daemon (`microrzrd.exe`) has no console window. It logs to
 off, edit or reload the config, open the log or the user guide, and quit. Running `install` again upgrades
 in place.
 
-**User guide:** the Markdown pages in [`docs/`](docs/index.md). Release builds render them to
-HTML with MkDocs (run through [uv](https://docs.astral.sh/uv/), nothing to install); open
-them with **Help** in the tray menu.
+**User guide:** [online](https://thomas-villani.github.io/microrzr/), or the Markdown pages
+in [`docs/`](docs/index.md). Release builds also render them to HTML with MkDocs (run through
+[uv](https://docs.astral.sh/uv/), nothing to install); open that copy with **Help** in the
+tray menu.
 
 Config lives at `%APPDATA%\microrzr\config.toml`; start from
 [`examples/config.toml`](examples/config.toml), which documents every option.
@@ -83,7 +87,11 @@ off outside a repo. Untracked files count as dirty unless `untracked = false`.
 
 Macro variables (clipboard, URL, window title, prompt answers) are never spliced into
 shell command lines. Shell steps receive them as environment variables
-(`$env:MRZR_CLIPBOARD`, ...), so selected text from a web page can't inject commands.
+(`$env:MRZR_CLIPBOARD`, ...), so selected text from a web page can't inject commands. In
+`cmd` steps, use `!MRZR_X!`; `%MRZR_X%` is refused, since cmd re-parses it.
+
+The local IPC port (`127.0.0.1:47321`) requires a token that only your account can read
+(`%APPDATA%\microrzr\ipc-token`), so other users on the same PC can't drive it.
 
 ## Adding a keyboard
 

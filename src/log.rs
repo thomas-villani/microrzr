@@ -3,39 +3,61 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
-static FILE: OnceLock<Mutex<File>> = OnceLock::new();
+struct LogFile {
+    path: PathBuf,
+    file: File,
+    size: u64,
+}
 
+static FILE: OnceLock<Mutex<LogFile>> = OnceLock::new();
+
+/// The log is moved to `.log.old` (replacing the previous one) when it passes this size.
 const MAX_SIZE: u64 = 1024 * 1024;
 
 pub fn path() -> PathBuf {
     crate::config::app_dir().join("microrzr.log")
 }
 
-/// Also write log lines to `path` (rotated to `.old` once it passes 1 MB).
+fn open(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Also write log lines to `path`.
 pub fn to_file(path: &Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SIZE) {
-        let _ = std::fs::rename(path, path.with_extension("log.old"));
-    }
-    let f = OpenOptions::new().create(true).append(true).open(path)?;
-    let _ = FILE.set(Mutex::new(f));
+    let file = open(path)?;
+    let size = file.metadata().map_or(0, |m| m.len());
+    let _ = FILE.set(Mutex::new(LogFile { path: path.to_path_buf(), file, size }));
     Ok(())
 }
 
 pub fn write(args: std::fmt::Arguments) {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let line = format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {args}",
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {args}\n",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     );
     // No console (background daemon) is fine: stderr writes are simply dropped.
-    let _ = writeln!(std::io::stderr(), "{line}");
-    if let Some(f) = FILE.get() {
-        let _ = writeln!(f.lock().unwrap(), "{line}");
+    let _ = std::io::stderr().write_all(line.as_bytes());
+    let Some(f) = FILE.get() else { return };
+    // Logging must work even after a panic elsewhere (the panic hook logs).
+    let mut f = f.lock().unwrap_or_else(PoisonError::into_inner);
+    if f.size > MAX_SIZE {
+        let old = f.path.with_extension("log.old");
+        // Rust opens files with FILE_SHARE_DELETE, so it can be renamed while open.
+        if std::fs::rename(&f.path, &old).is_ok() {
+            if let Ok(fresh) = open(&f.path) {
+                f.file = fresh;
+            }
+        }
+        f.size = 0; // even if that failed: don't retry on every line
+    }
+    if f.file.write_all(line.as_bytes()).is_ok() {
+        f.size += line.len() as u64;
     }
 }
 
@@ -43,4 +65,23 @@ pub fn write(args: std::fmt::Arguments) {
 #[macro_export]
 macro_rules! log {
     ($($t:tt)*) => { $crate::log::write(format_args!($($t)*)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotates_while_running() {
+        let dir = std::env::temp_dir().join(format!("microrzr-logtest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.log");
+        std::fs::write(&path, vec![b'x'; MAX_SIZE as usize + 1]).unwrap();
+        to_file(&path).unwrap();
+        crate::log!("after rotation");
+        let fresh = std::fs::read_to_string(&path).unwrap();
+        assert!(fresh.ends_with("after rotation\n") && fresh.len() < 100, "{fresh:?}");
+        assert_eq!(std::fs::metadata(dir.join("t.log.old")).unwrap().len(), MAX_SIZE + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

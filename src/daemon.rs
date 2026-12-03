@@ -146,7 +146,40 @@ pub struct Options {
     pub tray: bool,
 }
 
+/// Set on a daemon started by `on_panic`.
+pub const RESTARTED_ENV: &str = "MICRORZR_RESTARTED_AFTER_CRASH";
+
+/// If any thread panics: log it, hand the keyboard back (otherwise its special keys stay
+/// dead until it's replugged), and exit. The tray daemon then starts itself again, unless
+/// it was itself a restart that crashed within a minute.
+fn on_panic(restart: bool) {
+    let started = Instant::now();
+    std::panic::set_hook(Box::new(move |info| {
+        log!("crashed: {info}\n{}", std::backtrace::Backtrace::force_capture());
+        if let Ok(api) = HidApi::new() {
+            if let Ok(kb) = Keyboard::open(&api) {
+                let _ = kb.set_mode(Mode::Normal);
+            }
+        }
+        crate::tray::remove();
+        let looping = std::env::var_os(RESTARTED_ENV).is_some() && started.elapsed() < Duration::from_secs(60);
+        if restart && !looping {
+            if let Ok(exe) = std::env::current_exe() {
+                let spawned = std::process::Command::new(exe)
+                    .args(std::env::args_os().skip(1))
+                    .env(RESTARTED_ENV, "1")
+                    .spawn();
+                log!("restarting: {}", if spawned.is_ok() { "ok" } else { "failed" });
+            }
+        } else if looping {
+            log!("crashed again right after restarting; not restarting");
+        }
+        std::process::exit(1);
+    }));
+}
+
 pub fn run(config_path: PathBuf, opts: Options) -> Result<()> {
+    on_panic(opts.tray);
     let layout = Arc::new(Layout::blackwidow_v4());
     let cfg = Config::load(&config_path)?;
     let bindings = Bindings::from_config(&cfg, &layout)?;
@@ -324,16 +357,25 @@ impl Engine {
         let mut next_connect = Instant::now();
         let mut next_tick = Instant::now();
         let mut next_frame = Instant::now();
+        let mut connect_error: Option<String> = None;
         while !self.quitting {
             let now = Instant::now();
             if self.kb.is_none() && now >= next_connect {
-                if let Err(e) = self.connect() {
-                    log!("keyboard: {e:#} (retrying)");
-                    next_connect = now + Duration::from_secs(3);
+                match self.connect() {
+                    Ok(()) => connect_error = None,
+                    Err(e) => {
+                        // Log each new problem once, not every 3 s while it lasts.
+                        let msg = format!("{e:#}");
+                        if connect_error.as_ref() != Some(&msg) {
+                            log!("keyboard: {msg} (retrying every 3 s)");
+                            connect_error = Some(msg);
+                        }
+                        next_connect = now + Duration::from_secs(3);
+                    }
                 }
             }
             if now >= next_tick {
-                self.maybe_reload();
+                self.maybe_reload(false);
                 self.follow_focused_session();
                 if self.shared.claude.lock().unwrap().tick(now) {
                     self.sync_claude();
@@ -401,10 +443,7 @@ impl Engine {
                     }
                 }
             }
-            Event::Reload => {
-                self.config_mtime = None;
-                self.maybe_reload();
-            }
+            Event::Reload => self.maybe_reload(true),
             Event::ToggleLights => {
                 let off = !self.shared.lights_off.load(Ordering::Relaxed);
                 self.shared.lights_off.store(off, Ordering::Relaxed);
@@ -491,10 +530,22 @@ impl Engine {
             Some(true) => self.sync_claude(), // saves the new current session
             Some(false) => {}
             None => {
+                // Tabs with busy titles (spinners, progress) change every second: start at
+                // most one helper at a time, and none when there are no sessions to match.
+                static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                let pids = self.shared.claude.lock().unwrap().pids();
+                if pids.is_empty() {
+                    return;
+                }
+                if FETCHING.swap(true, Ordering::SeqCst) {
+                    self.focused_title.clear(); // try this title again next second
+                    return;
+                }
                 let shared = self.shared.clone();
                 thread::spawn(move || {
-                    let pids = shared.claude.lock().unwrap().pids();
-                    let Ok(titles) = crate::claude::fetch_titles(&pids) else { return };
+                    let titles = crate::claude::fetch_titles(&pids);
+                    FETCHING.store(false, Ordering::SeqCst);
+                    let Ok(titles) = titles else { return };
                     let mut sessions = shared.claude.lock().unwrap();
                     sessions.set_titles(&titles);
                     if sessions.focus_title(&title) == Some(true) {
@@ -635,9 +686,11 @@ impl Engine {
         }
     }
 
-    fn maybe_reload(&mut self) {
+    /// Reload the config if it changed (or `force`). A missing file counts as one change,
+    /// so it's reported once, not every second.
+    fn maybe_reload(&mut self, force: bool) {
         let m = mtime(&self.config_path);
-        if m.is_some() && m == self.config_mtime {
+        if !force && m == self.config_mtime {
             return;
         }
         self.config_mtime = m;
