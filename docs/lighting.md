@@ -56,6 +56,33 @@ A gradient that moves across the keys.
 
 Fades in and out, moving through `colors`. Each breath takes `period` (`"3s"`).
 
+### cycle
+
+Each group of keys shows one color and slowly moves through `colors`. The groups are
+spaced evenly around the cycle, so they never show the same color at once.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `groups` | required | Lists of keys: `[["@letters"], ["@numrow", "@numpad"]]` |
+| `colors` | the spectrum | The colors to move through. It loops back to the first by itself. |
+| `period` | `"30s"` | Time for one full cycle |
+
+```toml
+[[lighting.layer]]
+type = "cycle"
+period = "1m"
+groups = [
+  ["@letters"],
+  ["@numrow", "@numpad"],
+  ["Minus", "Equal", "LeftBracket", "RightBracket", "Backslash", "Semicolon", "Quote",
+   "Comma", "Period", "Slash"],
+  ["@fkeys"],
+  ["@arrows", "Home", "End", "PageUp", "PageDown", "Insert", "Delete"],
+]
+```
+
+With five groups, each is a fifth of the way around the spectrum from the next.
+
 ### reactive
 
 Pressed keys flash `color`, then fade over `fade` (`"800ms"`).

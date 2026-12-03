@@ -216,6 +216,15 @@ pub enum Layer {
         #[serde(default = "default_period", with = "humantime_serde")]
         period: Duration,
     },
+    /// Each group shows one color, moving through `colors` (the spectrum by default),
+    /// with the groups spaced evenly around the cycle.
+    Cycle {
+        groups: Vec<Vec<String>>,
+        #[serde(default = "spectrum")]
+        colors: Vec<String>,
+        #[serde(default = "default_cycle_period", with = "humantime_serde")]
+        period: Duration,
+    },
     Reactive {
         keys: Vec<String>,
         color: String,
@@ -229,6 +238,12 @@ fn default_wavelength() -> f32 {
 }
 fn default_period() -> Duration {
     Duration::from_secs(3)
+}
+fn spectrum() -> Vec<String> {
+    ["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff"].map(String::from).to_vec()
+}
+fn default_cycle_period() -> Duration {
+    Duration::from_secs(30)
 }
 fn default_fade() -> Duration {
     Duration::from_millis(800)

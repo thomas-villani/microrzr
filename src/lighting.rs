@@ -20,6 +20,8 @@ enum Layer {
     Static(Vec<(Cell, Rgb)>),
     Wave { cells: Vec<Cell>, colors: Vec<Rgb>, dir: (f32, f32), wavelength: f32, period: f32, split: bool },
     Breathing { cells: Vec<Cell>, colors: Vec<Rgb>, period: f32 },
+    /// `colors` is closed (last == first) so the cycle wraps smoothly.
+    Cycle { groups: Vec<Vec<Cell>>, colors: Vec<Rgb>, period: f32 },
     Reactive { cells: Vec<Cell>, color: Rgb, fade: f32 },
 }
 
@@ -149,6 +151,20 @@ fn compile_layers(list: &[config::Layer], layout: &Layout, scope: &str) -> Resul
                 colors: colors(c).with_context(ctx)?,
                 period: period.as_secs_f32().max(0.05),
             },
+            config::Layer::Cycle { groups, colors: c, period } => {
+                if groups.is_empty() {
+                    return Err(anyhow::anyhow!("needs at least one group of keys")).with_context(ctx);
+                }
+                let mut colors = colors(c).with_context(ctx)?;
+                if colors.len() > 1 && colors.first() != colors.last() {
+                    colors.push(colors[0]);
+                }
+                Layer::Cycle {
+                    groups: groups.iter().map(|g| keys::cells(layout, g)).collect::<Result<_>>().with_context(ctx)?,
+                    colors,
+                    period: period.as_secs_f32().max(0.05),
+                }
+            }
             config::Layer::Reactive { keys: k, color, fade } => Layer::Reactive {
                 cells: keys::cells(layout, k).with_context(ctx)?,
                 color: rgb(color).with_context(ctx)?,
@@ -192,6 +208,16 @@ fn draw_layers(
                 let k = 0.5 - 0.5 * (cycle * TAU).cos();
                 for &(r, c) in cells {
                     px[r][c] = scale(color, k);
+                }
+            }
+            Layer::Cycle { groups, colors, period } => {
+                animated = true;
+                let n = groups.len() as f32;
+                for (i, cells) in groups.iter().enumerate() {
+                    let color = gradient(colors, t / period + i as f32 / n);
+                    for &(r, c) in cells {
+                        px[r][c] = color;
+                    }
                 }
             }
             Layer::Reactive { cells, color, fade } => {
@@ -518,6 +544,32 @@ mod tests {
         assert_eq!(gradient(&g, 0.0), [1.0, 0.0, 0.0]);
         assert_eq!(gradient(&g, 0.5), [0.5, 0.0, 0.5]);
         assert_eq!(gradient(&g, 1.25), gradient(&g, 0.25));
+    }
+
+    #[test]
+    fn cycle_spaces_groups() {
+        let cfg = Config::parse(
+            r##"
+            [[lighting.layer]]
+            type = "cycle"
+            period = "6s"
+            groups = [["A"], ["B"], ["C"]]
+            "##,
+        )
+        .unwrap();
+        let layout = Layout::blackwidow_v4();
+        let mut l = Lighting::from_config(&cfg, &layout).unwrap();
+        let at = |f: &Frame, k: &str| {
+            let k = layout.key(k).unwrap();
+            f[k.row as usize][k.col as usize]
+        };
+        // At t = 0 the groups are a third of the spectrum apart: red, green, blue.
+        let (f, animated) = l.render(l.epoch, 1.0, true, &NO_VIEW);
+        assert!(animated);
+        assert_eq!((at(&f, "A"), at(&f, "B"), at(&f, "C")), ([255, 0, 0], [0, 255, 0], [0, 0, 255]));
+        // A third of a period later, each has moved on to the next one's color.
+        let (f, _) = l.render(l.epoch + Duration::from_secs(2), 1.0, true, &NO_VIEW);
+        assert_eq!((at(&f, "A"), at(&f, "B"), at(&f, "C")), ([0, 255, 0], [0, 0, 255], [255, 0, 0]));
     }
 
     #[test]
