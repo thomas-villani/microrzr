@@ -45,7 +45,8 @@ pub fn parse(out: &str) -> &'static str {
 pub fn status(dir: &str, untracked: bool) -> Option<&'static str> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = Command::new("git")
-        .args(["-C", dir, "status", "--porcelain=v2", "--branch"])
+        // fsmonitor would run a program named in the repo's own config.
+        .args(["-c", "core.fsmonitor=false", "-C", dir, "status", "--porcelain=v2", "--branch"])
         .arg(if untracked { "--untracked-files=normal" } else { "--untracked-files=no" })
         // Never take the index lock in the background (it would fail your own git commands).
         .env("GIT_OPTIONAL_LOCKS", "0")

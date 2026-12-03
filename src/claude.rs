@@ -144,7 +144,7 @@ impl Sessions {
     pub fn save(&mut self, path: &Path) -> Result<()> {
         let snap = self.snapshot();
         if snap != self.saved {
-            std::fs::write(path, &snap).with_context(|| format!("writing {}", path.display()))?;
+            crate::config::write_atomic(path, &snap).with_context(|| format!("writing {}", path.display()))?;
             self.saved = snap;
         }
         Ok(())
@@ -505,7 +505,7 @@ fn edit_settings(f: impl FnOnce(&mut Value) -> bool) -> Result<Option<PathBuf>> 
     } else if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, serde_json::to_string_pretty(&settings)? + "\n")?;
+    crate::config::write_atomic(&path, serde_json::to_string_pretty(&settings)? + "\n")?;
     Ok(Some(path))
 }
 

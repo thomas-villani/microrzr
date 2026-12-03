@@ -41,11 +41,20 @@ Signals survive config reloads, but not a restart of microrzr.
 ## From a program
 
 You can skip the command line: connect to `127.0.0.1:47321`, send one line of JSON, and read
-one line back.
+one line back. Include the token from `%APPDATA%\microrzr\ipc-token`. microrzr writes a new
+one each time it starts, so read it for each request.
 
 ```json
-{"cmd": "signal", "name": "build", "state": "running"}
+{"token": "<contents of ipc-token>", "cmd": "signal", "name": "build", "state": "running"}
 ```
 
-The answer is `{"ok":true}`, or `{"ok":false,"error":"..."}`. Only programs on this computer
-can connect.
+The answer is `{"ok":true}`, or `{"ok":false,"error":"..."}`. Other people's accounts on
+this PC can connect too, but they can't read your token, so they can't do anything.
+
+```powershell
+$token = Get-Content "$env:APPDATA\microrzr\ipc-token"
+$c = [Net.Sockets.TcpClient]::new('127.0.0.1', 47321)
+$s = [IO.StreamWriter]::new($c.GetStream()); $s.AutoFlush = $true
+$s.WriteLine((@{ token = $token; cmd = 'signal'; name = 'build'; state = 'running' } | ConvertTo-Json -Compress))
+[IO.StreamReader]::new($c.GetStream()).ReadLine(); $c.Close()
+```

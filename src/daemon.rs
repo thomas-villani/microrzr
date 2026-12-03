@@ -1,7 +1,7 @@
 //! The background service: owns the keyboard, renders lighting, runs bindings, serves
 //! IPC (signals, Claude Code hooks, status, quit).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,15 +83,44 @@ pub struct SessionStatus {
     pub current: bool,
 }
 
+/// What goes over the wire: a request plus the token from `token_path()`.
+///
+/// Every Windows user on this PC (and sandboxed apps) can connect to 127.0.0.1; the token
+/// limits requests to programs that can read this user's %APPDATA%.
+#[derive(Serialize, Deserialize)]
+struct Envelope<R> {
+    #[serde(default)]
+    token: String,
+    #[serde(flatten)]
+    req: R,
+}
+
+/// Written by the daemon each time it starts.
+pub fn token_path() -> PathBuf {
+    crate::config::app_dir().join("ipc-token")
+}
+
+fn new_token() -> Result<String> {
+    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    let mut bytes = [0u8; 16];
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Requests larger than this are refused (a signal or hook event is well under 4 KB).
+const MAX_REQUEST: u64 = 64 * 1024;
+const MAX_CLIENTS: usize = 16;
+
 /// Send one request to the running daemon.
 pub fn request(req: &Request, timeout: Duration) -> Result<Response> {
     if !is_running() {
         anyhow::bail!("microrzr daemon is not running");
     }
+    let token = std::fs::read_to_string(token_path()).unwrap_or_default();
     let mut stream =
         TcpStream::connect_timeout(&IPC_ADDR.parse()?, timeout).context("microrzr daemon is not running")?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    writeln!(stream, "{}", serde_json::to_string(req)?)?;
+    writeln!(stream, "{}", serde_json::to_string(&Envelope { token: token.trim().into(), req })?)?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     serde_json::from_str(&line).context("bad reply from daemon")
@@ -137,10 +166,14 @@ pub fn run(config_path: PathBuf, opts: Options) -> Result<()> {
 
     let (tx, rx) = mpsc::channel();
     let listener = TcpListener::bind(IPC_ADDR).with_context(|| format!("binding {IPC_ADDR} (already running?)"))?;
+    let token = new_token()?;
+    std::fs::create_dir_all(crate::config::app_dir())?;
+    crate::config::write_atomic(&token_path(), &token).context("writing the IPC token")?;
+    crate::macros::clean_temp_scripts();
     crate::win::create_marker(MARKER);
     let gestures = crate::gestures::start(tx.clone());
     let shared = Shared::init(bindings, sessions, &layout, tx.clone(), gestures);
-    serve_ipc(listener, tx.clone());
+    serve_ipc(listener, token, tx.clone());
     on_console_close(tx.clone());
     crate::git::start(shared.clone());
 
@@ -187,24 +220,35 @@ fn on_console_close(tx: Sender<Event>) {
     }
 }
 
-fn serve_ipc(listener: TcpListener, tx: Sender<Event>) {
+fn serve_ipc(listener: TcpListener, token: String, tx: Sender<Event>) {
+    use std::sync::atomic::AtomicUsize;
+    static CLIENTS: AtomicUsize = AtomicUsize::new(0);
+    let token = Arc::new(token);
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let tx = tx.clone();
+            if CLIENTS.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+                CLIENTS.fetch_sub(1, Ordering::SeqCst);
+                continue; // dropping the stream closes it
+            }
+            let (tx, token) = (tx.clone(), token.clone());
             thread::spawn(move || {
-                let _ = handle_client(stream, tx);
+                let _ = handle_client(stream, &token, tx);
+                CLIENTS.fetch_sub(1, Ordering::SeqCst);
             });
         }
     });
 }
 
-fn handle_client(stream: TcpStream, tx: Sender<Event>) -> Result<()> {
+fn handle_client(stream: TcpStream, token: &str, tx: Sender<Event>) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_REQUEST));
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let resp = match serde_json::from_str::<Request>(&line) {
-        Ok(req) => {
+    let resp = match serde_json::from_str::<Envelope<Request>>(&line) {
+        Ok(env) if env.token != token => {
+            Response::err(format!("wrong or missing token (it's in {})", token_path().display()))
+        }
+        Ok(Envelope { req, .. }) => {
             let (reply, rx) = mpsc::channel();
             tx.send(Event::Request { req, reply })?;
             rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| Response::err("daemon did not answer"))
@@ -683,5 +727,24 @@ fn read_special_keys(
                 shared.release(Input::Special(code));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope_round_trip() {
+        let req = Request::Signal { name: "build".into(), state: "ok".into() };
+        let line = serde_json::to_string(&Envelope { token: "abc".into(), req: &req }).unwrap();
+        assert_eq!(line, r#"{"token":"abc","cmd":"signal","name":"build","state":"ok"}"#);
+        let env: Envelope<Request> = serde_json::from_str(&line).unwrap();
+        assert_eq!(env.token, "abc");
+        assert!(matches!(env.req, Request::Signal { .. }));
+        // No token: parses, then gets refused in handle_client.
+        let env: Envelope<Request> = serde_json::from_str(r#"{"cmd":"status"}"#).unwrap();
+        assert!(env.token.is_empty());
+        assert_eq!(new_token().unwrap().len(), 32);
     }
 }

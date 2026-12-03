@@ -534,6 +534,15 @@ pub fn app_dir() -> PathBuf {
     base.join("microrzr")
 }
 
+/// Replace `path` with `contents` all at once: a crash or power cut mid-write leaves the
+/// old file, not half of the new one.
+pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path)
+}
+
 pub fn expand_home(p: &str) -> PathBuf {
     match p.strip_prefix("~") {
         Some(rest) => {

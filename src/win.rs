@@ -151,14 +151,22 @@ pub fn split_command(cmd: &str) -> (String, String) {
     }
 }
 
+/// Open `cmd` like the Run dialog. `%VARS%` aren't expanded here: callers expand their own
+/// text first, so values from a window or the clipboard stay literal. Errors leave `cmd`
+/// out, since it may hold secrets; callers say what they were running.
 pub fn run(cmd: &str) -> Result<()> {
-    let (file, args) = split_command(&expand_env(cmd));
+    let (file, args) = split_command(cmd);
     let file_h = HSTRING::from(file.as_str());
     let args_h = HSTRING::from(args.as_str());
     let params = if args.is_empty() { PCWSTR::null() } else { PCWSTR(args_h.as_ptr()) };
     let r = unsafe { ShellExecuteW(None, w!("open"), &file_h, params, PCWSTR::null(), SW_SHOWNORMAL) };
-    if r.0 as isize <= 32 {
-        bail!("could not run '{cmd}' (ShellExecute error {})", r.0 as isize);
+    match r.0 as isize {
+        2 => bail!("there's no program or file called '{file}' (for one of your macros, use `macro =`)"),
+        3 => bail!("that folder doesn't exist"),
+        5 => bail!("access denied"),
+        31 => bail!("no app is set to open that"),
+        n @ ..=32 => bail!("ShellExecute error {n}"),
+        _ => {}
     }
     Ok(())
 }

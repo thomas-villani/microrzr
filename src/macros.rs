@@ -3,6 +3,11 @@
 //! Safety rule: variables are substituted into *typed text*, `run` targets and conditions,
 //! but never into shell command lines. pwsh/bash/cmd steps receive them as environment
 //! variables (MRZR_CLIPBOARD, MRZR_URL, MRZR_<PROMPTVAR>, ...), which shells expand as data.
+//! Window titles, the clipboard and URLs can be chosen by a web page, so this matters:
+//! - cmd re-parses `%VAR%` expansions for `&`, `|`, ..., so cmd steps must use `!VAR!`
+//!   (delayed expansion, which isn't re-parsed); `%MRZR_...%` is refused when compiling.
+//! - terminal steps can't pass an environment to the new tab, so values are written into
+//!   the script, encoded so the shell can't read them as code (see `prelude`).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -141,6 +146,12 @@ impl Step {
         } else if let Some(b) = &s.bash {
             shell(ShellKind::Bash, b)
         } else if let Some(c) = s.cmd.as_ref().or(s.shell.as_ref()) {
+            if let Some(m) = Regex::new(r"(?i)%(MRZR_\w+)%").unwrap().captures(c) {
+                bail!(
+                    "write !{0}! instead of %{0}% in cmd steps: cmd would run any & or | in its value as commands",
+                    &m[1]
+                );
+            }
             shell(ShellKind::Cmd, c)
         } else if let Some(m) = s.media {
             Step::Media(match m {
@@ -320,7 +331,7 @@ fn remember(key: &str, value: &str) {
     s.insert(key.to_string(), value.to_string());
     if let Ok(json) = serde_json::to_string_pretty(&*s) {
         let _ = std::fs::create_dir_all(config::app_dir());
-        let _ = std::fs::write(state_path(), json);
+        let _ = config::write_atomic(&state_path(), json);
     }
 }
 
@@ -374,10 +385,20 @@ impl Ctx<'_> {
     }
 
     fn render(&mut self, t: &str) -> Result<String> {
+        self.render_with(t, |s| s.to_string())
+    }
+
+    /// Render a `run` target: `%VARS%` are expanded in the template's own text only, so a
+    /// copied `%GITHUB_TOKEN%` stays literal.
+    fn render_run(&mut self, t: &str) -> Result<String> {
+        self.render_with(t, win::expand_env)
+    }
+
+    fn render_with(&mut self, t: &str, lit: impl Fn(&str) -> String) -> Result<String> {
         let mut out = String::new();
         for p in parse_template(t)? {
             match p {
-                Piece::Lit(s) => out.push_str(&s),
+                Piece::Lit(s) => out.push_str(&lit(&s)),
                 Piece::Var { name, filters } => {
                     let v = self.var(&name)?;
                     out.push_str(&filters.iter().fold(v, |v, f| apply_filter(v, f)));
@@ -390,27 +411,39 @@ impl Ctx<'_> {
     /// Environment for shell steps: context + prompt vars as MRZR_*, plus env_file
     /// entries and lazy values (clipboard, url) only when the script mentions them.
     fn shell_env(&mut self, script: &str) -> Result<Vec<(String, String)>> {
-        let mut env = vec![
-            ("MRZR_EXE".to_string(), self.exe.clone()),
-            ("MRZR_TITLE".to_string(), self.title.clone()),
-            ("MRZR_MACRO".to_string(), self.macro_name.clone()),
-        ];
-        if script.contains("MRZR_CLIPBOARD") {
+        let mut env = vec![("MRZR_MACRO".to_string(), self.macro_name.clone())];
+        if mentions(script, "MRZR_EXE") {
+            env.push(("MRZR_EXE".into(), self.exe.clone()));
+        }
+        if mentions(script, "MRZR_TITLE") {
+            env.push(("MRZR_TITLE".into(), self.title.clone()));
+        }
+        if mentions(script, "MRZR_CLIPBOARD") {
             env.push(("MRZR_CLIPBOARD".into(), win::clipboard_get()?));
         }
-        if script.contains("MRZR_URL") {
+        if mentions(script, "MRZR_URL") {
             env.push(("MRZR_URL".into(), self.var("url")?));
         }
         for (k, v) in &self.vars {
             env.push((format!("MRZR_{}", k.to_ascii_uppercase()), v.clone()));
         }
         for (k, v) in &self.rt.env {
-            if script.contains(k.as_str()) {
+            if mentions(script, k) {
                 env.push((k.clone(), v.clone()));
             }
         }
         Ok(env)
     }
+}
+
+/// Whether `script` names the variable `name` as a whole word (so `A` in env_file isn't
+/// handed to every script containing the letter A). Case-insensitive, like Windows.
+fn mentions(script: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (s, n) = (script.to_ascii_uppercase(), name.to_ascii_uppercase());
+    s.match_indices(&n).any(|(i, _)| {
+        !s[..i].chars().next_back().is_some_and(word) && !s[i + n.len()..].chars().next().is_some_and(word)
+    })
 }
 
 fn now_fmt(fmt: &str) -> String {
@@ -443,7 +476,8 @@ fn run_step(step: &Step, ctx: &mut Ctx) -> Result<Outcome> {
             }
         }
         Step::Text(t) => win::send_text(&ctx.render(t)?, ctx.mods),
-        Step::Run(r) => win::run(&ctx.render(r)?)?,
+        // The error names the template, not the result, which may hold {env.X} secrets.
+        Step::Run(r) => win::run(&ctx.render_run(r)?).with_context(|| format!("could not run '{r}'"))?,
         Step::Shell { kind, script, terminal, background } => {
             let env = ctx.shell_env(script)?;
             run_shell(&ctx.rt.shells, *kind, script, &env, *terminal, *background, &ctx.macro_name)?;
@@ -453,7 +487,8 @@ fn run_step(step: &Step, ctx: &mut Ctx) -> Result<Outcome> {
             let hwnd = match win::find_window(exe) {
                 Some(h) => h,
                 None => {
-                    win::run(run.as_deref().unwrap_or(exe))?;
+                    let target = run.as_deref().unwrap_or(exe);
+                    win::run(&win::expand_env(target)).with_context(|| format!("could not run '{target}'"))?;
                     win::wait_for_window(exe, Duration::from_secs(15))?
                 }
             };
@@ -501,22 +536,80 @@ fn run_step(step: &Step, ctx: &mut Ctx) -> Result<Outcome> {
     Ok(Outcome::Done)
 }
 
-fn sq_pwsh(v: &str) -> String {
-    format!("'{}'", v.replace('\'', "''"))
+/// Lines that set `env` at the top of a terminal step's script. The values may come from a
+/// window title or the clipboard, so none of them can be read as code:
+/// - pwsh: base64, decoded at run time (pwsh also treats curly quotes as quotes, so
+///   escaping `'` alone isn't enough);
+/// - bash: single quotes, with `'` written as `'\''` (bash has no other quote rules there);
+/// - cmd: every special character escaped with `^`, `%` doubled, line breaks dropped.
+///   (The script itself runs with delayed expansion, which isn't re-parsed.)
+fn prelude(kind: ShellKind, env: &[(String, String)]) -> String {
+    env.iter()
+        .map(|(k, v)| match kind {
+            ShellKind::Pwsh => format!(
+                "$env:{k} = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}'))\n",
+                base64(v.as_bytes())
+            ),
+            ShellKind::Bash => format!("export {k}='{}'\n", v.replace('\'', r"'\''")),
+            ShellKind::Cmd => {
+                let mut s = format!("set {k}=");
+                for c in v.chars() {
+                    match c {
+                        '^' | '&' | '|' | '<' | '>' | '"' | '(' | ')' => {
+                            s.push('^');
+                            s.push(c);
+                        }
+                        '%' => s.push_str("%%"),
+                        '\r' | '\n' => s.push(' '),
+                        _ => s.push(c),
+                    }
+                }
+                s + "\r\n"
+            }
+        })
+        .collect()
 }
 
-fn sq_bash(v: &str) -> String {
-    format!("'{}'", v.replace('\'', r"'\''"))
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Delete terminal-step scripts left over from a previous run (they may hold secrets
+/// from env_file; normally each is deleted a minute after it starts).
+pub fn clean_temp_scripts() {
+    let Ok(dir) = std::fs::read_dir(temp_dir()) else { return };
+    for e in dir.flatten() {
+        if e.file_name().to_string_lossy().starts_with("step-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+fn temp_dir() -> PathBuf {
+    std::env::temp_dir().join("microrzr")
 }
 
 fn temp_script(ext: &str, body: &str) -> Result<PathBuf> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join("microrzr");
+    let dir = temp_dir();
     std::fs::create_dir_all(&dir)?;
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(format!("step-{}-{n}.{ext}", std::process::id()));
     std::fs::write(&path, body)?;
     Ok(path)
+}
+
+/// A batch file that sets `env` and then runs `script` with delayed expansion (`!VAR!`).
+fn cmd_script(env: &[(String, String)], script: &str) -> String {
+    format!("@echo off\r\n{}setlocal EnableDelayedExpansion\r\n{script}\r\n", prelude(ShellKind::Cmd, env))
 }
 
 fn delete_later(path: PathBuf, after: Duration) {
@@ -540,19 +633,17 @@ fn run_shell(
         // variables don't carry over: put them at the top of the script instead.
         let (shell_args, path): (Vec<String>, PathBuf) = match kind {
             ShellKind::Pwsh => {
-                let prelude: String = env.iter().map(|(k, v)| format!("$env:{k} = {}\n", sq_pwsh(v))).collect();
-                let p = temp_script("ps1", &format!("{prelude}{script}\n"))?;
+                let p = temp_script("ps1", &format!("{}{script}\n", prelude(kind, env)))?;
                 let args = vec![shells.pwsh.clone(), "-NoExit".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-File".into(), p.display().to_string()];
                 (args, p)
             }
             ShellKind::Bash => {
-                let prelude: String = env.iter().map(|(k, v)| format!("export {k}={}\n", sq_bash(v))).collect();
-                let p = temp_script("sh", &format!("{prelude}{script}\nexec bash -l -i\n"))?;
+                let p = temp_script("sh", &format!("{}{script}\nexec bash -l -i\n", prelude(kind, env)))?;
                 let unix = p.display().to_string().replace('\\', "/");
                 (vec![shells.bash.clone(), "-l".into(), unix], p)
             }
             ShellKind::Cmd => {
-                let p = temp_script("cmd", &format!("@echo off\r\n{script}\r\n"))?;
+                let p = temp_script("cmd", &cmd_script(env, script))?;
                 (vec!["cmd".into(), "/K".into(), p.display().to_string()], p)
             }
         };
@@ -577,8 +668,9 @@ fn run_shell(
             (c, Some(p))
         }
         ShellKind::Cmd => {
+            // /V:ON: !VAR! expands after parsing, so its value can't add commands.
             let mut c = Command::new("cmd");
-            c.arg("/C").raw_arg(script);
+            c.args(["/V:ON", "/C"]).raw_arg(script);
             (c, None)
         }
     };
@@ -690,9 +782,84 @@ mod tests {
     }
 
     #[test]
-    fn quoting() {
-        assert_eq!(sq_pwsh("it's"), "'it''s'");
-        assert_eq!(sq_bash("it's"), r"'it'\''s'");
+    fn mentions_whole_words() {
+        assert!(mentions("echo $env:MRZR_TITLE", "MRZR_TITLE"));
+        assert!(mentions("echo !mrzr_title!", "MRZR_TITLE"));
+        assert!(!mentions("echo $env:MRZR_TITLES", "MRZR_TITLE"));
+        assert!(!mentions("Get-Date", "A"));
+        assert!(mentions("echo $A", "A"));
+    }
+
+    #[test]
+    fn base64_matches_reference() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64("it’s".as_bytes()), "aXTigJlz");
+    }
+
+    #[test]
+    fn cmd_steps_refuse_percent_vars() {
+        let step = |c: &str| Step::compile(&StepSpec { cmd: Some(c.into()), ..Default::default() });
+        let e = step("start %MRZR_URL%").unwrap_err().to_string();
+        assert!(e.contains("!MRZR_URL!"), "{e}");
+        assert!(step("start \"\" !MRZR_URL!").is_ok());
+        assert!(step("echo %USERPROFILE%").is_ok());
+    }
+
+    /// Run a script file in a real shell and return what it printed.
+    fn output(program: &str, args: &[&str]) -> String {
+        let out = Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// A value a web page could put in its title: every quote and operator the shells
+    /// care about. If any of it ran as code, PWNED would appear in the output.
+    const HOSTILE: &str = "x’; echo PWNED; ‘ ' \" $(echo PWNED) `echo PWNED` & echo PWNED | %PATH% ^ < > (y) !z! \\";
+
+    #[test]
+    fn terminal_prelude_keeps_values_as_data() {
+        let env = [("V".to_string(), HOSTILE.to_string())];
+        let shells = Shells::default();
+
+        let p = temp_script("ps1", &format!(
+            "{}[Console]::OutputEncoding = [Text.Encoding]::UTF8\n[Console]::Out.Write($env:V)\n",
+            prelude(ShellKind::Pwsh, &env)
+        ))
+        .unwrap();
+        let got = output(&shells.pwsh, &["-NoProfile", "-NonInteractive", "-File", &p.display().to_string()]);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(got, HOSTILE);
+
+        if std::path::Path::new(&shells.bash).exists() {
+            let p = temp_script("sh", &format!("{}printf '%s' \"$V\"\n", prelude(ShellKind::Bash, &env))).unwrap();
+            let got = output(&shells.bash, &[&p.display().to_string().replace('\\', "/")]);
+            let _ = std::fs::remove_file(&p);
+            assert_eq!(got, HOSTILE);
+        }
+
+        // cmd prints in the console code page, so check an ASCII version.
+        let ascii = HOSTILE.replace(['’', '‘'], "'");
+        let env = [("V".to_string(), ascii.clone())];
+        let p = temp_script("cmd", &cmd_script(&env, "echo(!V!")).unwrap();
+        let got = output("cmd", &["/C", &p.display().to_string()]);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(got.trim_end_matches("\r\n"), ascii);
+    }
+
+    #[test]
+    fn cmd_steps_expand_values_as_data() {
+        let shells = Shells::default();
+        let env = [("MRZR_TITLE".to_string(), "a & echo PWNED".to_string())];
+        // Background steps discard output, so write it to a file and read that back.
+        let out = temp_dir().join(format!("test-{}.txt", std::process::id()));
+        let script = format!("echo(!MRZR_TITLE!> \"{}\"", out.display());
+        run_shell(&shells, ShellKind::Cmd, &script, &env, false, false, "t").unwrap();
+        let got = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(got.trim_end(), "a & echo PWNED");
     }
 
     #[test]

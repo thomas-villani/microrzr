@@ -91,7 +91,10 @@ Commands get them as environment variables instead:
 | `{title}` `{exe}` | `$env:MRZR_TITLE` `$env:MRZR_EXE` | `$MRZR_TITLE` `$MRZR_EXE` |
 | a prompt with `var = "topic"` | `$env:MRZR_TOPIC` | `$MRZR_TOPIC` |
 
-In `cmd`, write `%MRZR_URL%`. A `cmd` step with `terminal = true` doesn't get them.
+In `cmd`, write `!MRZR_URL!`, not `%MRZR_URL%`. cmd would run any `&` or `|` inside a
+`%...%` value as a command, and a web page can put those in its title or a link. microrzr
+refuses `%MRZR_...%` in `cmd` steps, and runs them with `!...!` turned on, so a literal `!`
+in a `cmd` step needs to be written `^!`.
 
 ### Secrets
 
