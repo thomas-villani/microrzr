@@ -88,6 +88,7 @@ summary = "claude"                   # drive this signal with the most urgent st
 done_fade = "10m"                    # "done" settles to idle (or when you jump there)
 jump = true                          # bind Fn+<slot key> (unless you bound it yourself)
 # states.waiting = { color = "#ff0000", effect = "blink" }   # idle/working/waiting/done
+# states.focused = "#ffffff"                                 # the session whose tab is in front
 
 # ---------------------------------------------------------------------------
 # Macros: named step sequences. Step kinds (one per step):

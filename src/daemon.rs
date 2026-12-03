@@ -81,6 +81,9 @@ pub struct SessionStatus {
     pub pid: Option<u32>,
     #[serde(default)]
     pub current: bool,
+    /// Its terminal tab is in front.
+    #[serde(default)]
+    pub focused: bool,
 }
 
 /// What goes over the wire: a request plus the token from `token_path()`.
@@ -449,7 +452,7 @@ impl Engine {
                 self.shared.lights_off.store(off, Ordering::Relaxed);
             }
             Event::DeviceLost => self.disconnect("device lost"),
-            Event::FocusChanged => {} // re-rendered right after any event
+            Event::FocusChanged => self.follow_focused_session(), // and re-rendered after any event
         }
     }
 
@@ -496,6 +499,7 @@ impl Engine {
                         cwd: s.cwd.clone(),
                         pid: s.pid,
                         current: sessions.current.as_ref() == Some(&s.id),
+                        focused: sessions.focused.as_ref() == Some(&s.id),
                     })
                 })
                 .collect(),
@@ -514,13 +518,15 @@ impl Engine {
         self.shared.git_interval_ms.store(ms, Ordering::Relaxed);
     }
 
-    /// A focused terminal whose title matches a Claude session makes that session current.
-    /// An unknown title refreshes the sessions' titles (in the background) and tries again.
+    /// A focused terminal whose title matches a Claude session makes that session current,
+    /// and marks it as the one in front. An unknown title refreshes the sessions' titles
+    /// (in the background) and tries again.
     fn follow_focused_session(&mut self) {
-        if !self.shared.fg_exe.read().unwrap().eq_ignore_ascii_case("windowsterminal.exe") {
-            return;
+        let title = focused_terminal_title(&self.shared);
+        if self.shared.claude.lock().unwrap().set_focused(title.as_deref()) {
+            self.sync_claude();
         }
-        let title = crate::claude::norm_title(&crate::win::window_title(crate::win::foreground()));
+        let Some(title) = title else { return };
         if title == self.focused_title {
             return;
         }
@@ -548,8 +554,11 @@ impl Engine {
                     let Ok(titles) = titles else { return };
                     let mut sessions = shared.claude.lock().unwrap();
                     sessions.set_titles(&titles);
-                    if sessions.focus_title(&title) == Some(true) {
-                        drop(sessions);
+                    let current = sessions.focus_title(&title) == Some(true);
+                    // You may have moved on while the titles were read.
+                    let focused = sessions.set_focused(focused_terminal_title(&shared).as_deref());
+                    drop(sessions);
+                    if current || focused {
                         shared.send(Event::ClaudeChanged);
                     }
                 });
@@ -563,7 +572,12 @@ impl Engine {
         if let Err(e) = sessions.save(&crate::claude::state_path()) {
             log!("saving Claude sessions: {e:#}");
         }
-        let slots: Vec<_> = sessions.slots.iter().map(|s| s.as_ref().map(|s| (s.state, s.since))).collect();
+        let focused = sessions.focused.clone();
+        let slots: Vec<_> = sessions
+            .slots
+            .iter()
+            .map(|s| s.as_ref().map(|s| (s.state, s.since, focused.as_ref() == Some(&s.id))))
+            .collect();
         let summary = sessions.summary();
         drop(sessions);
         self.lighting.set_claude(&slots);
@@ -717,6 +731,12 @@ impl Engine {
             Err(e) => log!("config error (keeping previous config): {e:#}"),
         }
     }
+}
+
+/// The focused window's title (normalized), if it's a Windows Terminal window.
+fn focused_terminal_title(shared: &Shared) -> Option<String> {
+    let in_terminal = shared.fg_exe.read().unwrap().eq_ignore_ascii_case("windowsterminal.exe");
+    in_terminal.then(|| crate::claude::norm_title(&crate::win::window_title(crate::win::foreground())))
 }
 
 fn mtime(p: &PathBuf) -> Option<SystemTime> {

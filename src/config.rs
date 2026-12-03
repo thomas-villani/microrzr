@@ -65,11 +65,12 @@ pub struct Claude {
     pub done_fade: Duration,
     /// Bind Fn+<slot key> to jump to that session's terminal tab.
     pub jump: bool,
-    /// Looks for idle / working / waiting / done.
+    /// Looks for idle / working / waiting / done, and optionally `focused`: the session
+    /// whose terminal tab is in front, whatever its state.
     pub states: HashMap<String, StyleSpec>,
 }
 
-pub const CLAUDE_STATES: [&str; 4] = ["idle", "working", "waiting", "done"];
+pub const CLAUDE_STATES: [&str; 5] = ["idle", "working", "waiting", "done", "focused"];
 
 impl Default for Claude {
     fn default() -> Self {

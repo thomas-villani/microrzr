@@ -65,6 +65,8 @@ pub struct Lighting {
     /// Claude Code session slots and their looks (idle, working, waiting, done).
     claude_cells: Vec<Cell>,
     claude_styles: [Style; 4],
+    /// The look of the session whose terminal tab is in front (None: as its state).
+    claude_focused: Option<Style>,
 }
 
 const CLAUDE_PREFIX: &str = "claude-slot#";
@@ -300,6 +302,7 @@ impl Lighting {
             .context("claude.slots")?;
         let cs = |s: &str| style(&cl.style(s)).with_context(|| format!("claude.states.{s}"));
         let claude_styles = [cs("idle")?, cs("working")?, cs("waiting")?, cs("done")?];
+        let claude_focused = cl.states.get("focused").map(style).transpose().context("claude.states.focused")?;
         let bc = &cfg.lighting.binding_colors;
         let kc = |s: &str| rgb(s).context("lighting.binding_colors");
         Ok(Self {
@@ -316,6 +319,7 @@ impl Lighting {
             fn_cell: layout.key("Fn").ok().map(|k| (k.row as usize, k.col as usize)),
             claude_cells,
             claude_styles,
+            claude_focused,
             pressed: HashMap::new(),
             signal_defs,
             active: HashMap::new(),
@@ -383,8 +387,9 @@ impl Lighting {
         v
     }
 
-    /// Show Claude Code sessions: per slot, its state and when it entered it.
-    pub fn set_claude(&mut self, slots: &[Option<(crate::claude::State, Instant)>]) {
+    /// Show Claude Code sessions: per slot, its state, when it entered it, and whether
+    /// its terminal tab is in front.
+    pub fn set_claude(&mut self, slots: &[Option<(crate::claude::State, Instant, bool)>]) {
         use crate::claude::State;
         for (i, &cell) in self.claude_cells.iter().enumerate() {
             let name = format!("{CLAUDE_PREFIX}{i}");
@@ -392,13 +397,14 @@ impl Lighting {
                 None => {
                     self.active.remove(&name);
                 }
-                Some((state, since)) => {
+                Some((state, since, focused)) => {
                     let style = self.claude_styles[match state {
                         State::Idle => 0,
                         State::Working => 1,
                         State::Waiting => 2,
                         State::Done => 3,
                     }];
+                    let style = self.claude_focused.filter(|_| focused).unwrap_or(style);
                     self.active.insert(name, Active { cell, style, since, state: state.name().into() });
                 }
             }

@@ -88,6 +88,8 @@ pub struct Sessions {
     saved: String,
     /// The session you used last (typed into, started, jumped to, or focused): its id.
     pub current: Option<String>,
+    /// The session whose terminal tab is in front right now: its id.
+    pub focused: Option<String>,
 }
 
 /// A session as kept in the state file across daemon restarts.
@@ -113,7 +115,7 @@ pub fn state_path() -> PathBuf {
 
 impl Sessions {
     pub fn new(slots: usize, done_fade: Duration) -> Self {
-        Self { slots: vec![None; slots], done_fade, next_liveness: Instant::now(), saved: String::new(), current: None }
+        Self { slots: vec![None; slots], done_fade, next_liveness: Instant::now(), saved: String::new(), current: None, focused: None }
     }
 
     fn snapshot(&self) -> String {
@@ -226,6 +228,9 @@ impl Sessions {
         if self.current.as_ref() == Some(&s.id) || matches!(ev.event.as_str(), "SessionStart" | "UserPromptSubmit") {
             self.current = Some(ev.session.clone()); // follows /clear's new id too
         }
+        if self.focused.as_ref() == Some(&s.id) {
+            self.focused = Some(ev.session.clone());
+        }
         s.id = ev.session.clone();
 
         if !ev.cwd.is_empty() {
@@ -259,6 +264,9 @@ impl Sessions {
             if slot.as_ref().is_some_and(&pred) {
                 if self.current.as_ref() == slot.as_ref().map(|s| &s.id) {
                     self.current = None;
+                }
+                if self.focused.as_ref() == slot.as_ref().map(|s| &s.id) {
+                    self.focused = None;
                 }
                 *slot = None;
                 changed = true;
@@ -295,9 +303,35 @@ impl Sessions {
     /// None: no session matches (titles may be stale); otherwise whether the current
     /// session changed. Ambiguous matches change nothing.
     pub fn focus_title(&mut self, title: &str) -> Option<bool> {
+        let id = match self.by_title(title) {
+            Ok(id) => id,
+            Err(0) => return None,
+            Err(_) => return Some(false),
+        };
+        if self.current.as_ref() == Some(&id) {
+            return Some(false);
+        }
+        self.current = Some(id);
+        Some(true)
+    }
+
+    /// Note which session's terminal tab is in front, from the focused terminal's title
+    /// (None: no terminal is focused). Returns whether that changed.
+    pub fn set_focused(&mut self, title: Option<&str>) -> bool {
+        let id = title.and_then(|t| self.by_title(t).ok());
+        if self.focused == id {
+            return false;
+        }
+        self.focused = id;
+        true
+    }
+
+    /// The session shown in a terminal titled `title`: by its terminal title, or else
+    /// (renamed tabs) by its folder's name. Err(n): n sessions match, not one.
+    fn by_title(&self, title: &str) -> Result<String, usize> {
         let t = norm_title(title);
         if t.is_empty() {
-            return None;
+            return Err(0);
         }
         let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
         let folder = |s: &Session| squash(s.cwd.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or(""));
@@ -308,14 +342,10 @@ impl Sessions {
         } else {
             by_title
         };
-        let [s] = found.as_slice() else {
-            return (!found.is_empty()).then_some(false);
-        };
-        if self.current.as_ref() == Some(&s.id) {
-            return Some(false);
+        match found.as_slice() {
+            [s] => Ok(s.id.clone()),
+            _ => Err(found.len()),
         }
-        self.current = Some(s.id.clone());
-        Some(true)
     }
 
     /// Sessions' Claude Code processes (to read their terminal titles).
@@ -551,10 +581,21 @@ mod tests {
         assert_eq!(s.current.as_deref(), Some("b"));
         s.handle(&ev("b2", "SessionStart", Some(20)), now); // /clear: new id, same process
         assert_eq!(s.current.as_deref(), Some("b2"));
+        assert!(s.set_focused(Some("✢ Fix the parser")));
+        assert_eq!(s.focused.as_deref(), Some("a"));
+        assert_eq!(s.current.as_deref(), Some("b2"), "focus alone doesn't change the current session");
+        assert!(!s.set_focused(Some("✳ Fix the parser")));
+        assert!(s.set_focused(Some("Windows PowerShell")));
+        assert_eq!(s.focused, None);
+        s.set_focused(Some("Write docs"));
+        assert_eq!(s.focused.as_deref(), Some("b2"));
+        assert!(s.set_focused(None));
+        s.set_focused(Some("Fix the parser"));
         s.seen(0);
         assert_eq!(s.current.as_deref(), Some("a"));
         s.handle(&ev("a", "SessionEnd", Some(10)), now);
         assert_eq!(s.current, None);
+        assert_eq!(s.focused, None);
     }
 
     #[test]

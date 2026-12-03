@@ -229,7 +229,8 @@ fn print_status() -> Result<()> {
     for s in &st.sessions {
         let pid = s.pid.map_or("?".into(), |p| p.to_string());
         let mark = if s.current { "*" } else { " " };
-        println!("  claude   {mark}{} [{}] {:<8} pid {:<6} {}", s.slot, s.key, s.state, pid, s.cwd);
+        let front = if s.focused { "  (in front)" } else { "" };
+        println!("  claude   {mark}{} [{}] {:<8} pid {:<6} {}{front}", s.slot, s.key, s.state, pid, s.cwd);
     }
     Ok(())
 }

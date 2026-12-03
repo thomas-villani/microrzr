@@ -42,6 +42,21 @@ states.waiting = { color = "#ff0000", effect = "blink" }
 states.done = "#00ff40"
 ```
 
+### Show the session in front
+
+Give `focused` a look, and the key of the session whose terminal tab is in front uses it,
+whatever that session is doing. It goes back to its state's look when you switch tabs or
+leave the terminal.
+
+```toml
+[claude]
+slots = ["Num7", "Num8", "Num9"]
+states.focused = "#ffffff"
+```
+
+It's off unless you set it. `microrzr status` marks that session `(in front)`. Like jumping,
+a renamed tab is recognized only if its name matches the session's folder.
+
 ### Jump to a session
 
 Press **Fn+its key** to bring its Windows Terminal tab and pane to the front.
