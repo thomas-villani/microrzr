@@ -3,7 +3,7 @@ name = "microrzr"
 version = "0.1.0"
 edition = "2024"
 description = "A tiny, fast replacement for Razer Synapse: lighting, macros and status signals for Razer keyboards"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [dependencies]
 anyhow = "1"

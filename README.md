@@ -112,4 +112,4 @@ See [`research/NOTES.md`](research/NOTES.md) for the protocol details.
 
 ## License
 
-MIT OR Apache-2.0
+[MIT](LICENSE)
