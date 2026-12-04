@@ -42,6 +42,24 @@ states.waiting = { color = "#ff0000", effect = "blink" }
 states.done = "#00ff40"
 ```
 
+### Show the session in front
+
+Give `focused` a look, and the key of the session whose terminal tab is in front uses it,
+whatever that session is doing. It goes back to its state's look when you switch tabs or
+leave the terminal.
+
+```toml
+[claude]
+slots = ["Num7", "Num8", "Num9"]
+states.focused = "#ffffff"
+```
+
+It's off unless you set it. `microrzr status` marks that session `(in front)`.
+
+A renamed tab is recognized by its name if that matches the session's folder. Otherwise, the
+first time you switch to it, it's recognized by the text on screen, which takes a moment; after
+that its name is remembered.
+
 ### Jump to a session
 
 Press **Fn+its key** to bring its Windows Terminal tab and pane to the front.
@@ -96,7 +114,7 @@ states.conflict = { color = "#ff0000", effect = "blink" }
 All four states are required. The key is off outside a repo.
 
 - **Which repo?** The one for the session you last typed in, started, jumped to, or focused.
-  `microrzr status` marks it with `*`. With a renamed tab, focusing it counts only if the
-  tab's name matches the session's folder.
+  `microrzr status` marks it with `*`. Renamed tabs count too (see
+  [Show the session in front](#show-the-session-in-front)).
 - **Untracked files** count as dirty. Set `untracked = false` to ignore them.
 - `ahead` compares with the branch's upstream, as of your last fetch. It needs an upstream.

@@ -74,6 +74,9 @@ enum Cmd {
     /// Print the console titles of processes as JSON (used internally)
     #[command(hide = true)]
     ClaudeTitles { pids: Vec<u32> },
+    /// Print which process the focused terminal tab shows, by screen text, as JSON (used internally)
+    #[command(hide = true)]
+    ClaudeShown { pids: Vec<u32> },
 }
 
 #[derive(Subcommand)]
@@ -131,6 +134,10 @@ fn main() -> Result<()> {
         }
         Cmd::ClaudeTitles { pids } => {
             println!("{}", serde_json::to_string(&terminal::titles(&pids))?);
+            return Ok(());
+        }
+        Cmd::ClaudeShown { pids } => {
+            println!("{}", serde_json::to_string(&terminal::shown(&pids))?);
             return Ok(());
         }
         Cmd::ClaudeJump { pid } => {
@@ -229,7 +236,8 @@ fn print_status() -> Result<()> {
     for s in &st.sessions {
         let pid = s.pid.map_or("?".into(), |p| p.to_string());
         let mark = if s.current { "*" } else { " " };
-        println!("  claude   {mark}{} [{}] {:<8} pid {:<6} {}", s.slot, s.key, s.state, pid, s.cwd);
+        let front = if s.focused { "  (in front)" } else { "" };
+        println!("  claude   {mark}{} [{}] {:<8} pid {:<6} {}{front}", s.slot, s.key, s.state, pid, s.cwd);
     }
     Ok(())
 }

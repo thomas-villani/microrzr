@@ -75,7 +75,7 @@ macro = "#a060ff"
 | `summary` | none | signal that shows the most urgent state |
 | `done_fade` | `"10m"` | when `done` becomes `idle` |
 | `jump` | `true` | Fn+slot key jumps to the session |
-| `states.STATE` | built in | looks for `idle`, `working`, `waiting`, `done` |
+| `states.STATE` | built in | looks for `idle`, `working`, `waiting`, `done`, and `focused` (the session in front; off unless set) |
 
 ## [git]
 

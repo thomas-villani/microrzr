@@ -73,6 +73,8 @@ pub struct Session {
     pub since: Instant,
     /// Terminal title, normalized (see `norm_title`).
     pub title: String,
+    /// The name of its renamed tab, once recognized by screen text (normalized).
+    pub tab: String,
 }
 
 /// Claude Code prefixes its title with a spinner that changes; compare the rest.
@@ -88,6 +90,8 @@ pub struct Sessions {
     saved: String,
     /// The session you used last (typed into, started, jumped to, or focused): its id.
     pub current: Option<String>,
+    /// The session whose terminal tab is in front right now: its id.
+    pub focused: Option<String>,
 }
 
 /// A session as kept in the state file across daemon restarts.
@@ -103,6 +107,8 @@ struct Saved {
     #[serde(default)]
     title: String,
     #[serde(default)]
+    tab: String,
+    #[serde(default)]
     current: bool,
 }
 
@@ -113,7 +119,7 @@ pub fn state_path() -> PathBuf {
 
 impl Sessions {
     pub fn new(slots: usize, done_fade: Duration) -> Self {
-        Self { slots: vec![None; slots], done_fade, next_liveness: Instant::now(), saved: String::new(), current: None }
+        Self { slots: vec![None; slots], done_fade, next_liveness: Instant::now(), saved: String::new(), current: None, focused: None }
     }
 
     fn snapshot(&self) -> String {
@@ -133,6 +139,7 @@ impl Sessions {
                     state: s.state,
                     since: since.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
                     title: s.title.clone(),
+                    tab: s.tab.clone(),
                     current: self.current.as_ref() == Some(&s.id),
                 })
             })
@@ -173,6 +180,7 @@ impl Sessions {
                 state: if s.state == State::Working { State::Idle } else { s.state },
                 since: now.1.checked_sub(age).unwrap_or(now.1),
                 title: s.title,
+                tab: s.tab,
             });
             n += 1;
         }
@@ -216,6 +224,7 @@ impl Sessions {
                         state: State::Idle,
                         since: now,
                         title: String::new(),
+                        tab: String::new(),
                     });
                     i
                 }
@@ -225,6 +234,9 @@ impl Sessions {
         let s = self.slots[slot].as_mut().unwrap();
         if self.current.as_ref() == Some(&s.id) || matches!(ev.event.as_str(), "SessionStart" | "UserPromptSubmit") {
             self.current = Some(ev.session.clone()); // follows /clear's new id too
+        }
+        if self.focused.as_ref() == Some(&s.id) {
+            self.focused = Some(ev.session.clone());
         }
         s.id = ev.session.clone();
 
@@ -260,6 +272,9 @@ impl Sessions {
                 if self.current.as_ref() == slot.as_ref().map(|s| &s.id) {
                     self.current = None;
                 }
+                if self.focused.as_ref() == slot.as_ref().map(|s| &s.id) {
+                    self.focused = None;
+                }
                 *slot = None;
                 changed = true;
             }
@@ -290,37 +305,73 @@ impl Sessions {
         self.slots.iter().flatten().find(|s| &s.id == id).map(|s| s.cwd.clone()).filter(|c| !c.is_empty())
     }
 
-    /// A terminal window titled `title` is focused: the session with that terminal
-    /// title, or else (renamed tabs) the one whose folder has that name, becomes current.
+    /// A terminal window titled `title` is focused: the session it shows (see `by_title`)
+    /// becomes current.
     /// None: no session matches (titles may be stale); otherwise whether the current
     /// session changed. Ambiguous matches change nothing.
     pub fn focus_title(&mut self, title: &str) -> Option<bool> {
+        let id = match self.by_title(title) {
+            Ok(id) => id,
+            Err(0) => return None,
+            Err(_) => return Some(false),
+        };
+        if self.current.as_ref() == Some(&id) {
+            return Some(false);
+        }
+        self.current = Some(id);
+        Some(true)
+    }
+
+    /// Note which session's terminal tab is in front, from the focused terminal's title
+    /// (None: no terminal is focused). Returns whether that changed.
+    pub fn set_focused(&mut self, title: Option<&str>) -> bool {
+        let id = title.and_then(|t| self.by_title(t).ok());
+        if self.focused == id {
+            return false;
+        }
+        self.focused = id;
+        true
+    }
+
+    /// The session shown in a terminal titled `title`: by its terminal title or its
+    /// renamed tab's recognized name, or else by its folder's name. Err(n): n sessions
+    /// match, not one.
+    fn by_title(&self, title: &str) -> Result<String, usize> {
         let t = norm_title(title);
         if t.is_empty() {
-            return None;
+            return Err(0);
         }
         let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
         let folder = |s: &Session| squash(s.cwd.rsplit(['\\', '/']).find(|p| !p.is_empty()).unwrap_or(""));
-        let by_title: Vec<&Session> = self.slots.iter().flatten().filter(|s| s.title == t).collect();
+        let by_title: Vec<&Session> = self.slots.iter().flatten().filter(|s| s.title == t || s.tab == t).collect();
         let found = if by_title.is_empty() {
             let name = squash(&t);
             self.slots.iter().flatten().filter(|s| !name.is_empty() && folder(s) == name).collect()
         } else {
             by_title
         };
-        let [s] = found.as_slice() else {
-            return (!found.is_empty()).then_some(false);
-        };
-        if self.current.as_ref() == Some(&s.id) {
-            return Some(false);
+        match found.as_slice() {
+            [s] => Ok(s.id.clone()),
+            _ => Err(found.len()),
         }
-        self.current = Some(s.id.clone());
-        Some(true)
     }
 
     /// Sessions' Claude Code processes (to read their terminal titles).
     pub fn pids(&self) -> Vec<u32> {
         self.slots.iter().flatten().filter_map(|s| s.pid).collect()
+    }
+
+    /// The renamed tab titled `title` shows the session of process `pid` (recognized by
+    /// its screen text): remember that name for it, and only for it.
+    pub fn set_tab(&mut self, pid: u32, title: &str) {
+        let t = norm_title(title);
+        for s in self.slots.iter_mut().flatten() {
+            if s.pid == Some(pid) {
+                s.tab = t.clone();
+            } else if s.tab == t {
+                s.tab.clear();
+            }
+        }
     }
 
     pub fn set_titles(&mut self, titles: &[(u32, String)]) {
@@ -388,6 +439,21 @@ pub fn fetch_titles(pids: &[u32]) -> Result<Vec<(u32, String)>> {
         .stderr(Stdio::null())
         .output()
         .context("starting the title helper")?;
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+/// Which of these Claude Code processes the focused terminal tab shows, by screen text,
+/// read by a helper process (`microrzr claude-shown`) like `fetch_titles`.
+pub fn fetch_shown(pids: &[u32]) -> Result<Option<u32>> {
+    const DETACHED_PROCESS: u32 = 0x8;
+    let out = Command::new(crate::service::cli_exe()?)
+        .arg("claude-shown")
+        .args(pids.iter().map(u32::to_string))
+        .creation_flags(DETACHED_PROCESS)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("starting the screen-text helper")?;
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 
@@ -551,10 +617,28 @@ mod tests {
         assert_eq!(s.current.as_deref(), Some("b"));
         s.handle(&ev("b2", "SessionStart", Some(20)), now); // /clear: new id, same process
         assert_eq!(s.current.as_deref(), Some("b2"));
+        assert!(s.set_focused(Some("✢ Fix the parser")));
+        assert_eq!(s.focused.as_deref(), Some("a"));
+        assert_eq!(s.current.as_deref(), Some("b2"), "focus alone doesn't change the current session");
+        assert!(!s.set_focused(Some("✳ Fix the parser")));
+        assert!(s.set_focused(Some("Windows PowerShell")));
+        assert_eq!(s.focused, None);
+        s.set_focused(Some("Write docs"));
+        assert_eq!(s.focused.as_deref(), Some("b2"));
+        assert!(s.set_focused(None));
+        assert_eq!(s.focus_title("keys"), None, "a renamed tab named unlike the folder");
+        s.set_tab(10, "keys");
+        assert_eq!(s.focus_title("keys"), Some(true));
+        assert_eq!(s.current.as_deref(), Some("a"));
+        s.set_tab(20, "keys"); // the name moved to another session's tab
+        assert!(s.set_focused(Some("keys")));
+        assert_eq!(s.focused.as_deref(), Some("b2"));
+        s.set_focused(Some("Fix the parser"));
         s.seen(0);
         assert_eq!(s.current.as_deref(), Some("a"));
         s.handle(&ev("a", "SessionEnd", Some(10)), now);
         assert_eq!(s.current, None);
+        assert_eq!(s.focused, None);
     }
 
     #[test]
