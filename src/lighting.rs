@@ -595,6 +595,33 @@ mod tests {
     }
 
     #[test]
+    fn claude_focused_look() {
+        use crate::claude::State;
+        let cfg = Config::parse(
+            r##"
+            [claude]
+            slots = ["Num7", "Num8"]
+            states.idle = "#000010"
+            states.focused = "#ffff00"
+            "##,
+        )
+        .unwrap();
+        let layout = Layout::blackwidow_v4();
+        let mut l = Lighting::from_config(&cfg, &layout).unwrap();
+        let cell = |k: &str| layout.key(k).map(|k| (k.row as usize, k.col as usize)).unwrap();
+        let (n7, n8) = (cell("Num7"), cell("Num8"));
+        let now = Instant::now();
+        l.set_claude(&[Some((State::Idle, now, false)), Some((State::Idle, now, true))]);
+        let (f, _) = l.render(now, 1.0, true, &NO_VIEW);
+        assert_eq!(f[n7.0][n7.1], [0, 0, 16]);
+        assert_eq!(f[n8.0][n8.1], [255, 255, 0]);
+        l.set_claude(&[Some((State::Idle, now, true)), Some((State::Idle, now, false))]);
+        let (f, _) = l.render(now, 1.0, true, &NO_VIEW);
+        assert_eq!(f[n7.0][n7.1], [255, 255, 0]);
+        assert_eq!(f[n8.0][n8.1], [0, 0, 16]);
+    }
+
+    #[test]
     fn accent_and_fn_overlay() {
         let cfg = Config::parse(
             r##"

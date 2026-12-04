@@ -549,12 +549,30 @@ impl Engine {
                 }
                 let shared = self.shared.clone();
                 thread::spawn(move || {
-                    let titles = crate::claude::fetch_titles(&pids);
-                    FETCHING.store(false, Ordering::SeqCst);
-                    let Ok(titles) = titles else { return };
+                    // Finished (however this thread ends): the next unknown title may fetch.
+                    struct Done;
+                    impl Drop for Done {
+                        fn drop(&mut self) {
+                            FETCHING.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    let _done = Done;
+                    let Ok(titles) = crate::claude::fetch_titles(&pids) else { return };
                     let mut sessions = shared.claude.lock().unwrap();
                     sessions.set_titles(&titles);
-                    let current = sessions.focus_title(&title) == Some(true);
+                    let mut found = sessions.focus_title(&title);
+                    // A renamed tab: recognize its session by the text on screen (if
+                    // you're still looking at it), and remember the tab's name.
+                    if found.is_none() && focused_terminal_title(&shared).as_deref() == Some(title.as_str()) {
+                        drop(sessions);
+                        let shown = crate::claude::fetch_shown(&pids);
+                        sessions = shared.claude.lock().unwrap();
+                        if let Ok(Some(pid)) = shown {
+                            sessions.set_tab(pid, &title);
+                            found = sessions.focus_title(&title);
+                        }
+                    }
+                    let current = found == Some(true);
                     // You may have moved on while the titles were read.
                     let focused = sessions.set_focused(focused_terminal_title(&shared).as_deref());
                     drop(sessions);

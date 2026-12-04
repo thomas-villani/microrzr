@@ -245,6 +245,49 @@ pub fn titles(pids: &[u32]) -> Vec<(u32, String)> {
     out
 }
 
+/// Which of these processes the foreground terminal window's selected tab shows, judged
+/// by screen text (for renamed tabs, whose title says nothing about the session). The
+/// focused pane wins over the tab's other panes. Only reads: switches no tabs.
+pub fn shown(pids: &[u32]) -> Option<u32> {
+    ignore_ctrl_c();
+    let screens: Vec<(u32, HashSet<String>)> = pids
+        .iter()
+        .filter_map(|&pid| unsafe {
+            let _ = FreeConsole();
+            let lines = AttachConsole(pid).ok().and_then(|()| screen_lines().ok());
+            let _ = FreeConsole();
+            Some((pid, distinctive(lines?)))
+        })
+        .filter(|(_, d)| d.len() >= 2)
+        .collect();
+    if screens.is_empty() {
+        return None;
+    }
+    let result = (|| -> Result<Option<u32>> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+        let root = unsafe { uia.ElementFromHandle(crate::win::foreground())? };
+        let cond = unsafe { uia.CreatePropertyCondition(UIA_ClassNamePropertyId, &str_variant(PANE_CLASS))? };
+        let panes = unsafe { root.FindAll(TreeScope_Descendants, &cond)? };
+        // Best match: (focused pane, score, pid).
+        let mut best: Option<(bool, usize, u32)> = None;
+        for i in 0..unsafe { panes.Length()? } {
+            let pane = unsafe { panes.GetElement(i)? };
+            let Ok(text) = pane_text(&pane) else { continue };
+            let text = distinctive(text.lines());
+            let focused = unsafe { pane.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
+            for (pid, target) in &screens {
+                let score = text.intersection(target).count();
+                if score >= (target.len() / 2).max(2) && best.is_none_or(|b| (focused, score) > (b.0, b.1)) {
+                    best = Some((focused, score, *pid));
+                }
+            }
+        }
+        Ok(best.map(|b| b.2))
+    })();
+    result.ok().flatten()
+}
+
 /// Bring the terminal tab (and pane) hosting `pid` to the front.
 pub fn jump(pid: u32) -> Result<()> {
     ignore_ctrl_c();
