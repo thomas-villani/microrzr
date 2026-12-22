@@ -201,6 +201,7 @@ mod tests {
             hold_time: Duration::from_millis(300),
             double_time: Duration::from_millis(200),
             feedback: None,
+            color: None,
             mods: 0,
         })
     }

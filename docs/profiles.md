@@ -75,5 +75,13 @@ While the app is in front, the keys its profile changes light up by what they do
 | <span style="color:#ff40ff">●</span> pink | is a media key |
 | <span style="color:#a060ff">●</span> violet | runs a macro, or has hold or double-tap |
 
-To turn this off, set `show_bindings = false` under `[lighting]`. To change the colors, see
-[the reference](reference.md#lighting).
+To pick a key's color yourself, add `color` to its binding. This makes the mute key red:
+
+```toml
+[profiles.teams]
+match = { exe = "ms-teams.exe" }
+bindings.M1 = { keys = "Ctrl+Shift+M", color = "#ff0000" }
+```
+
+To turn all of these colors off, set `show_bindings = false` under `[lighting]`. To change the
+colors for every app, see [the reference](reference.md#lighting).
