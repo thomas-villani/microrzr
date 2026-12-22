@@ -21,9 +21,10 @@ fn build_docs() {
     for p in ["docs", "mkdocs.yml", "examples/config.toml"] {
         println!("cargo:rerun-if-changed={p}");
     }
-    // OUT_DIR is target/release/build/microrzr-<hash>/out.
+    // OUT_DIR is somewhere under target/release/build; how deep depends on the cargo version.
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let Some(site) = out.ancestors().nth(3).map(|d| d.join("docs")) else { return };
+    let build = out.ancestors().find(|d| d.file_name().is_some_and(|n| n == "build"));
+    let Some(site) = build.and_then(|d| d.parent()).map(|d| d.join("docs")) else { return };
     let result = Command::new("uvx")
         .args(["--from", "mkdocs", "--with-requirements", "docs/requirements.txt", "mkdocs"])
         .args(["build", "--strict", "--quiet", "--site-dir"])

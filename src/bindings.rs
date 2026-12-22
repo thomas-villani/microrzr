@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{self, BindingSpec, Config, StepRef};
+use crate::config::{self, BindingAction, Config, StepRef};
 use crate::layout::Layout;
 use crate::macros::{Macro, Runtime, Step};
 
@@ -42,6 +42,8 @@ pub struct Binding {
     pub double_time: Duration,
     /// Overrides the macro's own `feedback` setting.
     pub feedback: Option<bool>,
+    /// Overrides the key's color in the overlays.
+    pub color: Option<[u8; 3]>,
     /// The trigger's modifiers: let go of while the macro sends keys.
     pub mods: u8,
 }
@@ -55,6 +57,8 @@ pub enum BindKind {
     Shell,
     Media,
     Macro,
+    /// The binding sets its own color.
+    Custom([u8; 3]),
 }
 
 impl Binding {
@@ -63,8 +67,12 @@ impl Binding {
         self.hold.is_none() && self.double.is_none()
     }
 
-    /// Single-action bindings get that action's kind; gestures and multi-step macros are `Macro`.
+    /// A binding's own color wins. Otherwise single-action bindings get that action's kind;
+    /// gestures and multi-step macros are `Macro`.
     pub fn kind(&self) -> BindKind {
+        if let Some(c) = self.color {
+            return BindKind::Custom(c);
+        }
         let Some(tap) = self.tap.as_ref().filter(|_| self.is_simple()) else { return BindKind::Macro };
         let actions: Vec<BindKind> = tap
             .steps
@@ -115,6 +123,7 @@ impl Bindings {
                         hold_time: Duration::ZERO,
                         double_time: Duration::ZERO,
                         feedback: Some(true),
+                        color: None,
                         mods: 0,
                     })
                 });
@@ -182,17 +191,20 @@ fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &R
             let ctx = || format!("binding '{k}'");
             let t = parse_trigger(k, layout).with_context(ctx)?;
             let label = |g: &str| format!("{scope}.{k}{g}");
-            let binding = match config::parse_binding(v).with_context(ctx)? {
-                BindingSpec::Single(step) => Binding {
+            let spec = config::parse_binding(v).with_context(ctx)?;
+            let color = spec.color;
+            let binding = match spec.action {
+                BindingAction::Single(step) => Binding {
                     tap: Some(Arc::new(Macro::compile(&label(""), std::slice::from_ref(&step), false).with_context(ctx)?)),
                     hold: None,
                     double: None,
                     hold_time: Duration::ZERO,
                     double_time: Duration::ZERO,
                     feedback: step.feedback,
+                    color,
                     mods: t.mods,
                 },
-                BindingSpec::Gestures(g) => {
+                BindingAction::Gestures(g) => {
                     for (name, d) in [("hold_time", g.hold_time), ("double_time", g.double_time)] {
                         crate::config::at_most(name, d, Duration::from_secs(10)).with_context(ctx)?;
                     }
@@ -206,6 +218,7 @@ fn compile(bindings: &HashMap<String, toml::Value>, layout: &Layout, runtime: &R
                         hold_time: g.hold_time.unwrap_or(Duration::from_millis(350)),
                         double_time: g.double_time.unwrap_or(Duration::from_millis(250)),
                         feedback: g.feedback,
+                        color,
                         mods: t.mods,
                     }
                 }
@@ -317,6 +330,42 @@ mod tests {
 
         let bad = Config::parse("[bindings]\nM5 = { tap = \"missing\" }").unwrap();
         assert!(Bindings::from_config(&bad, &Layout::blackwidow_v4()).is_err());
+    }
+
+    #[test]
+    fn binding_colors() {
+        let layout = Layout::blackwidow_v4();
+        let cfg = Config::parse(
+            r##"
+            [bindings]
+            "Fn+M4" = { keys = "A", color = "#0000ff" }
+            [profiles.teams]
+            match = { exe = "ms-teams.exe" }
+            [profiles.teams.bindings]
+            M1 = { keys = "Ctrl+Shift+M", color = "#ff0000" }
+            M2 = { keys = "Ctrl+Shift+O" }
+            M3 = { tap = { keys = "A" }, hold = { keys = "B" }, color = "#00ff00" }
+            "##,
+        )
+        .unwrap();
+        let b = Bindings::from_config(&cfg, &layout).unwrap();
+        let kind = |with_fn, code| {
+            let keys = b.overlay("ms-teams.exe", with_fn);
+            keys.into_iter().find(|(i, _)| *i == Input::Special(code)).map(|(_, k)| k)
+        };
+        assert_eq!(kind(false, 0x20), Some(BindKind::Custom([255, 0, 0])));
+        assert_eq!(kind(false, 0x21), Some(BindKind::Keys), "others keep their usual color");
+        assert_eq!(kind(false, 0x22), Some(BindKind::Custom([0, 255, 0])));
+        assert_eq!(kind(true, 0x23), Some(BindKind::Custom([0, 0, 255])));
+
+        for bad in ["\"nope\"", "5"] {
+            let cfg = Config::parse(&format!("[bindings]\nM1 = {{ keys = \"A\", color = {bad} }}")).unwrap();
+            let Err(e) = Bindings::from_config(&cfg, &layout) else { panic!("accepted color {bad}") };
+            let e = format!("{e:#}");
+            assert!(e.contains("binding 'M1': color"), "{e}");
+        }
+        // Only the key has a color, not the steps it runs.
+        assert!(Config::parse("[macros.x]\nsteps = [{ keys = \"A\", color = \"red\" }]").is_err());
     }
 
     #[test]

@@ -12,6 +12,10 @@ Times are written like `"150ms"`, `"3s"` or `"10m"`. Brightness values run from 
 
 `key = step` or `key = { tap, hold, double }`. See [Keys and the roller](keys.md).
 
+Either form can also have `color`, any [color](lighting.md#choosing-colors). It replaces the
+key's [usual color](profiles.md#key-colors) while its app is in front, or on the Fn cheat sheet
+for Fn bindings.
+
 ## [macros.NAME]
 
 | Setting | Default | Meaning |

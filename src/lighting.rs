@@ -419,6 +419,7 @@ impl Lighting {
             BindKind::Shell => 3,
             BindKind::Media => 4,
             BindKind::Macro => 5,
+            BindKind::Custom(c) => return c.map(|v| v as f32 / 255.0),
         }]
     }
 
@@ -648,6 +649,9 @@ mod tests {
         let bound = [((ar, ac), BindKind::Shell)];
         let (f, _) = l.render(Instant::now(), 1.0, true, &View { exe: "notepad.exe", fn_held: true, bound: &bound });
         assert_eq!(f[ar][ac], [255, 160, 0]); // shell color
+        let own = [((ar, ac), BindKind::Custom([1, 128, 254]))];
+        let (g, _) = l.render(Instant::now(), 1.0, true, &View { exe: "notepad.exe", fn_held: false, bound: &own });
+        assert_eq!(g[ar][ac], [1, 128, 254]); // the binding's own color
         assert_eq!(f[fnk.row as usize][fnk.col as usize], [255, 255, 255]);
         let esc = layout.key("Esc").unwrap();
         assert_eq!(f[esc.row as usize][esc.col as usize], [0, 0, 0]); // dimmed

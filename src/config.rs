@@ -414,20 +414,35 @@ pub struct Gestures {
     pub feedback: Option<bool>,
 }
 
-pub enum BindingSpec {
+pub struct BindingSpec {
+    pub action: BindingAction,
+    /// Lights the key in this color instead of the one for what it does.
+    pub color: Option<[u8; 3]>,
+}
+
+pub enum BindingAction {
     Single(Step),
     Gestures(Gestures),
 }
 
 pub fn parse_binding(v: &toml::Value) -> Result<BindingSpec> {
-    let table = v.as_table().context("a binding must be a table, e.g. { keys = \"Ctrl+T\" }")?;
-    if ["tap", "hold", "double"].iter().any(|k| table.contains_key(*k)) {
-        Ok(BindingSpec::Gestures(v.clone().try_into()?))
+    let mut table = v.as_table().context("a binding must be a table, e.g. { keys = \"Ctrl+T\" }")?.clone();
+    // Taken out here because it belongs to the key: steps inside macros can't have one.
+    let color = table
+        .remove("color")
+        .map(|c| crate::layout::parse_color(c.as_str().context("must be a string, e.g. \"#ff0000\"")?))
+        .transpose()
+        .context("color")?;
+    let gestures = ["tap", "hold", "double"].iter().any(|k| table.contains_key(*k));
+    let v = toml::Value::Table(table);
+    let action = if gestures {
+        BindingAction::Gestures(v.try_into()?)
     } else {
-        let step: Step = v.clone().try_into()?;
+        let step: Step = v.try_into()?;
         step.validate()?;
-        Ok(BindingSpec::Single(step))
-    }
+        BindingAction::Single(step)
+    };
+    Ok(BindingSpec { action, color })
 }
 
 impl Step {
